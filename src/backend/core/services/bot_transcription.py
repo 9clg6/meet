@@ -1470,25 +1470,41 @@ class BotTranscriptionService:
 
     # Exchange answers that mean "not for this user" rather than "broken".
     # `no_entitlement` is what Studio answers since the entitlements API v1
-    # (nothing declared for that identity, or every feature off); the two older
-    # codes are kept so a Studio still on the previous build behaves the same.
+    # (nothing declared for that identity, or every feature off), `revoked` and
+    # `expired` a key an administrator revoked or whose token ran out; the two
+    # older codes are kept so a Studio still on the previous build behaves the
+    # same.
     NOT_ENTITLED_CODES = {
         "no_entitlement",
         "no_linked_key",
         "revoked",
+        "expired",
         "domain_inactive",
     }
+
+    @staticmethod
+    def studio_root_org():
+        """The Studio root organization the rights are declared under
+        (``LINTO_STUDIO_ROOT_ORG_ID``); raises when it is not set."""
+        if not settings.LINTO_STUDIO_ROOT_ORG_ID:
+            raise BotTranscriptionException(
+                "LINTO_STUDIO_ROOT_ORG_ID is not set (the Studio organization "
+                "the entitlements are declared under)"
+            )
+        return settings.LINTO_STUDIO_ROOT_ORG_ID
 
     def _user_key_token(self, user):
         """Exchange the user's identity for a short token of their OWN key.
 
-        ``POST {studio}/api/auth/external/token {provider, subject, email}``
-        with the integration credential: studio-api resolves the entitlement of
-        that person (their own record, else their email domain's), finds the
-        LinTO API key standing for them — creating one just-in-time when they
-        have rights and no key yet — and mints a token that expires within the
-        hour. A ``404 no_entitlement`` / ``403 revoked`` is a normal answer —
-        the option is not active for this user — not an error. Both
+        ``POST {studio}/api/auth/external/token {organizationId, provider,
+        subject, email}`` with the integration credential: studio-api resolves
+        the entitlement of that person under the root organization
+        ``LINTO_STUDIO_ROOT_ORG_ID`` (their own record, else their email
+        domain's), finds the LinTO API key standing for them (creating one
+        just-in-time when they have rights and no key yet) and mints a token
+        that expires within the hour. A ``404 no_entitlement``, ``403
+        revoked`` or ``403 expired`` is a normal answer (the option is not
+        active for this user), not an error. Both
         outcomes are cached per user for ``LINTO_STUDIO_TOKEN_CACHE_TTL``
         seconds (never beyond the token's own life).
         """
@@ -1499,7 +1515,11 @@ class BotTranscriptionService:
 
         subject = user.sub or str(user.id)
         email = (user.email or "").strip().lower()
-        payload = {"provider": settings.LINTO_IDENTITY_PROVIDER, "subject": subject}
+        payload = {
+            "organizationId": self.studio_root_org(),
+            "provider": settings.LINTO_IDENTITY_PROVIDER,
+            "subject": subject,
+        }
         if email:
             payload["email"] = email
         try:

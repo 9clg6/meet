@@ -1,8 +1,9 @@
 """LinTO Studio entitlements backend: what a person may do with LinTO.
 
 Studio holds the rights (declared by the external subscription system through
-its entitlements API) and answers ``POST /api/auth/external/resolve`` with the
-capabilities of an identity — with NO side effect: no key, no token. That is
+its entitlements API, under the root organization ``LINTO_STUDIO_ROOT_ORG_ID``)
+and answers ``POST /api/auth/external/resolve`` with the capabilities of an
+identity, with NO side effect: no key, no token. That is
 the only route this backend calls; the key of the person is born later, when
 they start a transcription (``BotTranscriptionService.studio_token_for``).
 """
@@ -58,12 +59,16 @@ class LintoEntitlementsBackend(EntitlementsBackend):
             BotTranscriptionService,
         )
 
-        payload = {"provider": settings.LINTO_IDENTITY_PROVIDER, "subject": user_sub}
         email = (user_email or "").strip().lower()
-        if email:
-            payload["email"] = email
         try:
             service = BotTranscriptionService()
+            payload = {
+                "organizationId": service.studio_root_org(),
+                "provider": settings.LINTO_IDENTITY_PROVIDER,
+                "subject": user_sub,
+            }
+            if email:
+                payload["email"] = email
             response = requests.post(
                 f"{service.studio_base}/api/auth/external/resolve",
                 # Harmless for an integration key; required when the credential

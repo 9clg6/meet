@@ -415,6 +415,7 @@ def test_no_answer_to_the_browser_carries_a_studio_credential(linto_settings, so
     else:
         linto_settings.LINTO_ENTITLEMENTS_ENABLED = True
         linto_settings.LINTO_STUDIO_TOKEN_SOURCE = "user_key"
+        linto_settings.LINTO_STUDIO_ROOT_ORG_ID = "root-org"
         linto_settings.LINTO_STUDIO_INTEGRATION_TOKEN = STUDIO_KEY
         responses.post(
             f"{STUDIO}/api/auth/external/token",

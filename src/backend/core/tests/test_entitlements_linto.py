@@ -54,6 +54,7 @@ def linto_settings(settings):
     settings.LINTO_STUDIO_AUTH_EMAIL = ""
     settings.LINTO_STUDIO_AUTH_PASSWORD = ""
     settings.LINTO_IDENTITY_PROVIDER = "meet:test"
+    settings.LINTO_STUDIO_ROOT_ORG_ID = "root-org"
     settings.LINTO_ENTITLEMENTS_ENABLED = True
     settings.ENTITLEMENTS_BACKEND = LINTO_BACKEND
     settings.ENTITLEMENTS_CACHE_TIMEOUT = 300
@@ -132,10 +133,20 @@ def test_backend_reads_the_capabilities_from_resolve(linto_settings):
     assert call.headers["Authorization"] == "Bearer integration-key"
     assert "userScope=backoffice" in call.url
     assert json.loads(call.body) == {
+        "organizationId": "root-org",
         "provider": "meet:test",
         "subject": "lemon-42",
         "email": "alice@linagora.com",
     }
+
+
+@responses.activate
+def test_backend_without_a_root_organization_asks_nothing(linto_settings):
+    linto_settings.LINTO_STUDIO_ROOT_ORG_ID = ""
+    user = factories.UserFactory(sub="lemon-42")
+    result = LintoEntitlementsBackend().get_user_entitlements(user.sub, user.email)
+    assert result == {"can_create": True, "linto": no_capabilities()}
+    assert len(responses.calls) == 0
 
 
 @responses.activate

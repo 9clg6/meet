@@ -1256,6 +1256,13 @@ class Base(Configuration):
     LINTO_IDENTITY_PROVIDER = values.Value(
         "meet", environ_name="LINTO_IDENTITY_PROVIDER", environ_prefix=None
     )
+    # The Studio root organization the external subscription system (Twake)
+    # declares the rights under, the `{organizationId}` of Studio's v1
+    # entitlements routes. The identity exchange and the entitlement
+    # resolution are scoped to it, and fail without it.
+    LINTO_STUDIO_ROOT_ORG_ID = values.Value(
+        "", environ_name="LINTO_STUDIO_ROOT_ORG_ID", environ_prefix=None
+    )
     # The ONE credential the backend holds towards Studio: an API key with the
     # INTEGRATION platform role (identity exchange, admin stop, summary). Empty →
     # LINTO_STUDIO_AUTH_EMAIL/PASSWORD, then LINTO_STUDIO_API_TOKEN (dev: the

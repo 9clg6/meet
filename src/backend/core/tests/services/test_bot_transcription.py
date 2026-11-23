@@ -631,6 +631,7 @@ def user_key_settings(studio_settings):
     studio_settings.LINTO_ENTITLEMENTS_ENABLED = True
     studio_settings.LINTO_STUDIO_TOKEN_SOURCE = "user_key"
     studio_settings.LINTO_IDENTITY_PROVIDER = "meet:test"
+    studio_settings.LINTO_STUDIO_ROOT_ORG_ID = "root-org"
     studio_settings.LINTO_STUDIO_INTEGRATION_TOKEN = "integration-key"
     studio_settings.LINTO_STUDIO_TOKEN_CACHE_TTL = 300
     studio_settings.CACHES = {
@@ -674,10 +675,18 @@ class TestUserKeyToken:
         assert call.headers["Authorization"] == "Bearer integration-key"
         assert "userScope=backoffice" in call.url
         assert json.loads(call.body) == {
+            "organizationId": "root-org",
             "provider": "meet:test",
             "subject": "lemon-sub-42",
             "email": "alice@linagora.com",
         }
+
+    @responses.activate
+    def test_no_root_organization_is_a_misconfiguration(self, user_key_settings):
+        user_key_settings.LINTO_STUDIO_ROOT_ORG_ID = ""
+        with pytest.raises(BotTranscriptionException, match="LINTO_STUDIO_ROOT_ORG_ID"):
+            BotTranscriptionService().studio_token_for(UserFactory(sub="x"))
+        assert len(responses.calls) == 0
 
     @responses.activate
     def test_result_is_cached_per_user(self, user_key_settings):
@@ -710,7 +719,7 @@ class TestUserKeyToken:
         assert len(responses.calls) == 1
 
     @responses.activate
-    @pytest.mark.parametrize("code", ["revoked", "domain_inactive"])
+    @pytest.mark.parametrize("code", ["revoked", "expired", "domain_inactive"])
     def test_revoked_or_inactive_domain_is_not_entitled(self, user_key_settings, code):
         user = UserFactory(sub="gone")
         responses.add(responses.POST, EXCHANGE, status=403, json={"code": code})
