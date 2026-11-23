@@ -16,6 +16,33 @@ the following command inside your docker container:
 
 ## [Unreleased]
 
+### LinTO fork: the identity exchange names the Studio root organization
+
+Studio now scopes the identity bridge to one root organization, so that the
+administrator of another organization cannot claim a person by declaring a key
+or a right of their own: `POST /api/auth/external/resolve` and
+`POST /api/auth/external/token` require `organizationId`, and answer 400
+without it. Meet sends it from a new backend variable.
+
+- New backend variable `LINTO_STUDIO_ROOT_ORG_ID` (no default): the Studio
+  organization Twake declares the rights under, the `{organizationId}` of
+  Studio's v1 entitlements routes. Required as soon as
+  `LINTO_ENTITLEMENTS_ENABLED` is `True`: without it the `linto` entitlements
+  backend asks Studio nothing (no LinTO capability, room creation unaffected)
+  and the `user_key` exchange fails.
+- A key whose token has expired is answered `403 expired` by Studio: Meet
+  treats it as "option not active", like `revoked`.
+- Deploy Meet first, or together with Studio: a scoped Studio refuses a Meet
+  that does not send `organizationId`, while an older Studio ignores the field.
+
+Changes to make in `lasuite-meet-deploy`:
+
+- meet.linagora.com (`configs/meet/meet/prd/values.yaml`): nothing to add while
+  `LINTO_ENTITLEMENTS_ENABLED` stays `False`.
+- dev-meet (`configs/meet/meet/stg/values.yaml`): set
+  `LINTO_STUDIO_ROOT_ORG_ID` to the id of the Studio organization Twake writes
+  its entitlements under.
+
 ### LinTO fork: recordings and live runs without speech
 
 Meet reads Studio's `NO_SPEECH` code (linto-studio #422); with an older
