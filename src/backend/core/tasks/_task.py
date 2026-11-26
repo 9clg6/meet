@@ -58,9 +58,9 @@ def task(*d_args, **d_kwargs):
     If not, returns a synchronous fallback exposing ``.delay()``/
     ``.apply_async()``. The fallback honours ``bind=True`` (passing an
     ``_InlineTask`` as the first argument). Like Celery, only a task declared
-    with a ``base`` routes its failure to
-    ``core.tasks._base.handle_pipeline_failure`` (which is self-protecting and
-    extracts the recording_id from the call args) and swallows it; any other
+    with a ``base`` handles its failure, by calling the base's ``on_failure``
+    (``NotificationTask`` routes it to
+    ``core.tasks._base.handle_pipeline_failure``), and swallows it; any other
     task lets the exception reach the caller. ``autoretry_for`` is NOT honoured
     inline (there is no broker).
 
@@ -68,22 +68,21 @@ def task(*d_args, **d_kwargs):
         Mostly LLM-generated.
     """
 
-    def _fallback_wrap(func, *, bind=False, handle_failure=False):
+    def _fallback_wrap(func, *, bind=False, base=None):
         def _run(args, kwargs):
-            call_args = (_InlineTask(), *args) if bind else args
-            if not handle_failure:
+            inline_self = _InlineTask()
+            call_args = (inline_self, *args) if bind else args
+            if base is None:
                 return func(*call_args, **kwargs)
             try:
                 return func(*call_args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - route every failure to the handler
-                from core.tasks._base import handle_pipeline_failure
-
-                # handle_pipeline_failure extracts the recording_id from args
-                # and is documented as never-raising, so a single guard around
-                # the import is enough. Swallow so a synchronous caller (the
-                # notification service) is not impacted.
-                recording_id = args[0] if args else kwargs.get("recording_id")
-                handle_pipeline_failure(recording_id, exc, _SimpleExcInfo(exc))
+            except Exception as exc:  # noqa: BLE001 - route every failure to the base
+                # Same hook as Celery: the base knows what its first
+                # argument is (a recording, a room...). Swallow so a
+                # synchronous caller (the notification service) is not impacted.
+                base.on_failure(
+                    inline_self, exc, None, args, kwargs, _SimpleExcInfo(exc)
+                )
                 return None
 
         def delay(*args, **kwargs):
@@ -114,7 +113,7 @@ def task(*d_args, **d_kwargs):
         return _fallback_wrap(
             func,
             bind=bool(d_kwargs.get("bind", False)),
-            handle_failure=d_kwargs.get("base") is not None,
+            base=d_kwargs.get("base"),
         )
 
     return _decorate
