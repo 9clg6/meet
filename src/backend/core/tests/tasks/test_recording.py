@@ -16,6 +16,7 @@ import pytest
 from core import factories, models
 from core.tasks import recording as recording_task
 from core.tasks._errors import TransientError
+from core.tasks._task import task
 
 pytestmark = pytest.mark.django_db
 
@@ -199,3 +200,17 @@ def test_public_task_routes_failure_to_handler(screen_recording):
 
     handler.assert_called_once()
     assert handler.call_args.args[0] == str(screen_recording.id)
+
+
+def test_inline_task_without_base_raises_to_caller():
+    """Inline mode: like Celery, a task without a base gets no failure handler."""
+
+    @task(autoretry_for=(ValueError,))
+    def failing():
+        raise ValueError("boom")
+
+    with mock.patch("core.tasks._base.handle_pipeline_failure") as handler:
+        with pytest.raises(ValueError, match="boom"):
+            failing.delay()
+
+    handler.assert_not_called()
