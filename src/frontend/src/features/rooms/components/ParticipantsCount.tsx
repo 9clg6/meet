@@ -5,13 +5,15 @@ import { useParticipantsCount } from '../hooks/useParticipantsCount'
 /**
  * Tells how many people are already in the call. Mounted only while the
  * pre-join form is shown, so polling stops once the user leaves it.
- * Renders nothing while the count is unknown.
+ * While the count is unknown (loading, error) it shows a non-breaking space
+ * in the same element: the line keeps its height, so the vertically centred
+ * form does not jump when the count arrives. The element is a polite live
+ * region (role="status") that is empty-looking at first, so a screen reader
+ * says nothing until the count appears, then announces it.
  */
 export const ParticipantsCount = ({ roomId }: { roomId: string }) => {
   const { t } = useTranslation('rooms', { keyPrefix: 'join.participantsCount' })
   const count = useParticipantsCount(roomId)
-
-  if (count === null) return null
 
   return (
     <Text
@@ -21,7 +23,11 @@ export const ParticipantsCount = ({ roomId }: { roomId: string }) => {
       margin={false}
       centered
     >
-      {count === 0 ? t('empty') : t('present', { count })}
+      {count === null
+        ? ' '
+        : count === 0
+          ? t('empty')
+          : t('present', { count })}
     </Text>
   )
 }
