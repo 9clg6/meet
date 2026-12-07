@@ -72,3 +72,13 @@ COPY ./docker/files/usr/local/bin/entrypoint /usr/local/bin/entrypoint
 ENTRYPOINT [ "/usr/local/bin/entrypoint" ]
 
 CMD ["nginx", "-g", "daemon off;"]
+
+# ---- Front-end image with the Twake theme ----
+# The backend points the SPA at /assets/twake-styles.css with
+# FRONTEND_CUSTOM_CSS_URL.
+FROM frontend-production AS frontend-twake
+
+COPY ./docker/theme/twake/twake-styles.css /usr/share/nginx/html/assets/
+COPY ./docker/theme/twake/styles/ /usr/share/nginx/html/assets/styles/
+COPY ./docker/theme/twake/fonts/ /usr/share/nginx/html/assets/fonts/
+COPY ./docker/theme/twake/icons/ /usr/share/nginx/html/
