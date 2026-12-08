@@ -36,6 +36,10 @@ jobs:
             context: .
             dockerfile: src/frontend/Dockerfile
             target: frontend-production
+          - image: meet-frontend-twake
+            context: .
+            dockerfile: src/frontend/Dockerfile
+            target: frontend-twake
           - image: meet-frontend-dinum
             context: .
             dockerfile: docker/dinum-frontend/Dockerfile
