@@ -772,3 +772,47 @@ class TestNoSpeech:
         rec.refresh_from_db()
         assert "no_speech" not in rec.linto_state
         assert not mail.outbox
+
+
+class TestEngineErrorDetail:
+    """The SDK's "error" event carries nothing: the Studio job tells why."""
+
+    def _fail(self, status=None, error=None):
+        rec = _make_recording(
+            models.RecordingModeChoices.TRANSCRIPT,
+            linto_state={"conversation_id": "conv-1", "steps": {}, "attempts": 1},
+        )
+        with contextlib.ExitStack() as stack:
+            _patch_storage(stack, b"OggS raw")
+            sdk = _patch_sdk(stack)
+            sdk.poll_media = mock.AsyncMock()
+            sdk.api_service.get_media_status = mock.AsyncMock(
+                return_value=status, side_effect=error
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    linto_task,
+                    "_await_media",
+                    mock.AsyncMock(return_value={"success": False}),
+                )
+            )
+            linto_task._process_linto_transcription_sync(str(rec.id))
+
+    def test_the_job_is_described_and_truncated(self):
+        """The job is rendered as JSON, cut at the limit."""
+        assert linto_task._describe_job({}) == "no job detail from Studio"
+        assert linto_task._describe_job({"state": "error"}) == '{"state": "error"}'
+        long = linto_task._describe_job({"error": "x" * 2000}, limit=50)
+        assert len(long) == 51
+        assert long.endswith("…")
+
+    def test_the_reason_reaches_the_terminal_error(self):
+        """The Studio job is in the error the admin email carries."""
+        job = {"state": "error", "error": {"code": "BAD_AUDIO", "status": 500}}
+        with pytest.raises(RuntimeError, match="conv-1.*BAD_AUDIO"):
+            self._fail(status={"jobs": {"transcription": job}})
+
+    def test_an_unreadable_job_is_retried(self):
+        """Studio unreachable on the read back: a retry, not a failure."""
+        with pytest.raises(TransientError):
+            self._fail(error=aiohttp.ClientError("studio down"))

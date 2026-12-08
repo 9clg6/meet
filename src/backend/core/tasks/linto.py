@@ -22,6 +22,7 @@ a Celery retry.
 # pylint: disable=too-many-lines
 
 import asyncio
+import json
 import logging
 import smtplib
 from datetime import datetime
@@ -57,7 +58,7 @@ from core.services.twake_drive import (
     build_transcript_document_filename,
     build_transcript_filename,
 )
-from core.tasks._base import NotificationTask
+from core.tasks._base import LiveSummaryTask, NotificationTask
 from core.tasks._errors import TransientError, classify_external
 from core.tasks._state import (
     ensure_state,
@@ -127,12 +128,22 @@ async def _await_media(handle, recording_id) -> dict:
 NO_SPEECH = "NO_SPEECH"
 
 
-async def _transcription_error_code(linto, conversation_id):
-    """The code Studio gave the conversation's failed transcription, or None."""
+async def _transcription_job(linto, conversation_id):
+    """The Studio transcription job of the conversation, ``{}`` when absent."""
     with classify_external("read the LinTO transcription error"):
         status = await linto.api_service.get_media_status(mediaId=conversation_id)
-    job = ((status or {}).get("jobs") or {}).get("transcription") or {}
-    return (job.get("error") or {}).get("code")
+    return ((status or {}).get("jobs") or {}).get("transcription") or {}
+
+
+def _describe_job(job, limit=1000):
+    """Render a Studio job for logs and the admin email, truncated."""
+    if not job:
+        return "no job detail from Studio"
+    try:
+        text = json.dumps(job, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = repr(job)
+    return text if len(text) <= limit else f"{text[:limit]}…"
 
 
 _RETRY_KWARGS = {
@@ -946,12 +957,23 @@ async def _wait_transcription(linto, recording, state, conversation_id):
                 len(media.full_text),
             )
             return media
-    elif await _transcription_error_code(linto, conversation_id) != NO_SPEECH:
-        # Transcription engine reported an error: this is a terminal,
-        # non-retryable outcome for this conversation.
-        raise RuntimeError(
-            f"LinTO Studio transcription failed for recording {recording_id}"
-        )
+    else:
+        job = await _transcription_job(linto, conversation_id)
+        if (job.get("error") or {}).get("code") != NO_SPEECH:
+            # Transcription engine reported an error: this is a terminal,
+            # non-retryable outcome for this conversation.
+            detail = _describe_job(job)
+            logger.error(
+                "LinTO Studio transcription failed for recording %s "
+                "(conversation %s): %s",
+                recording_id,
+                conversation_id,
+                detail,
+            )
+            raise RuntimeError(
+                f"LinTO Studio transcription failed for recording {recording_id} "
+                f"(conversation {conversation_id}): {detail}"
+            )
     state["no_speech"] = True
     await save_state(recording)
     return None
@@ -1403,7 +1425,7 @@ def _live_audio_files(service, conversation_id, meeting, language, log_id):
     return _provide
 
 
-@task(**_RETRY_KWARGS)
+@task(**{**_RETRY_KWARGS, "base": LiveSummaryTask})
 def process_bot_live_summary(self, room_id):
     """Summarize + deliver a LinTO bot's OWN live-transcription conversation.
 
