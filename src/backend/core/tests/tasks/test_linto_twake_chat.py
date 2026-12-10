@@ -23,6 +23,8 @@ SIDE_SERVICE = "https://side-service.test"
 DELIVERIES = f"{SIDE_SERVICE}/meet/deliveries"
 SECRET = "shared-secret"
 SUMMARY = "# Report\n\n## Decisions\n\n- ship it"
+# What ``_summarize_conversation`` returns once the LLM report exists.
+SUMMARY_RESULT = {"success": True, "job_id": "job-1", "content": SUMMARY}
 
 
 class _MemoryCheckpoint(linto_task._StepCheckpoint):
@@ -47,8 +49,13 @@ def chat_configured(settings):
     settings.CLOUDERY_TOKEN = "tok"
 
 
-def _deliver(recording, *, summary_preview=None, checkpoint=None):
+def _deliver(
+    recording, *, summary_result=None, checkpoint=None, conversation_id="conv-1"
+):
     owner = factories.UserFactory(sub="owner-sub")
+    # Expected signature: _deliver_to_twake(..., summary_result=None, ...) where
+    # summary_result is the dict of _summarize_conversation (None/{} = no summary).
+    extra = {} if summary_result is None else {"summary_result": summary_result}
     with contextlib.ExitStack() as stack:
         stack.enter_context(
             mock.patch(
@@ -66,10 +73,9 @@ def _deliver(recording, *, summary_preview=None, checkpoint=None):
             mock.patch("core.services.twake_drive.save_file", mock.AsyncMock())
         )
         return async_to_sync(linto_task._deliver_to_twake)(
-            conversation_id="conv-1",
+            conversation_id=conversation_id,
             recipient_user=owner,
             transcript_text="Alice: hello\nBob: hi",
-            summary_preview=summary_preview,
             pdf_content=None,
             pub_filename="summary.pdf",
             pub_mime="application/pdf",
@@ -78,6 +84,7 @@ def _deliver(recording, *, summary_preview=None, checkpoint=None):
             extra_files_provider=None,
             log_id="rec-1",
             checkpoint=checkpoint or _MemoryCheckpoint(),
+            **extra,
         )
 
 
@@ -107,11 +114,20 @@ def test_a_ready_transcript_is_announced_to_chat(side_service):
     assert set(body) <= {"meet_room_id", "kind", "title", "url", "preview"}
 
 
+def test_the_transcript_links_to_the_studio_conversation(side_service):
+    """The link opens the transcription of that conversation in LinTO Studio."""
+    _deliver(factories.RecordingFactory(), conversation_id="conv-42")
+
+    (body,) = [b for b in _bodies(side_service) if b["kind"] == "transcript"]
+    assert body["url"].startswith("https://studio.test/")
+    assert "conv-42" in body["url"]
+
+
 def test_a_ready_summary_is_announced_with_its_preview(side_service):
     """The LinTO summary comes with the start of its text."""
     recording = factories.RecordingFactory()
 
-    _deliver(recording, summary_preview=SUMMARY)
+    _deliver(recording, summary_result=SUMMARY_RESULT)
 
     (body,) = [b for b in _bodies(side_service) if b["kind"] == "summary"]
     assert body["meet_room_id"] == str(recording.room_id)
@@ -122,14 +138,14 @@ def test_a_ready_summary_is_announced_with_its_preview(side_service):
 
 def test_a_meeting_without_summary_announces_no_summary(side_service):
     """No LLM summary, no summary post: only the transcript goes."""
-    _deliver(factories.RecordingFactory(), summary_preview=None)
+    _deliver(factories.RecordingFactory(), summary_result={})
 
     assert {b["kind"] for b in _bodies(side_service)} == {"transcript"}
 
 
 def test_the_requests_carry_the_shared_secret(side_service):
     """Bearer secret, JSON body."""
-    _deliver(factories.RecordingFactory(), summary_preview=SUMMARY)
+    _deliver(factories.RecordingFactory(), summary_result=SUMMARY_RESULT)
 
     calls = [c for c in side_service.calls if c.request.url == DELIVERIES]
     assert calls
@@ -166,7 +182,7 @@ def test_nothing_is_sent_while_a_setting_is_unset(unset, settings, side_service)
     """Without URL or secret the deployment has no Chat: no request at all."""
     setattr(settings, unset, None)
 
-    link = _deliver(factories.RecordingFactory(), summary_preview=SUMMARY)
+    link = _deliver(factories.RecordingFactory(), summary_result=SUMMARY_RESULT)
 
     assert link.endswith("/#/folder/dir-1")
     assert len(side_service.calls) == 0
@@ -191,7 +207,7 @@ def test_a_chat_failure_never_breaks_the_drive_delivery(failure, caplog):
         with caplog.at_level("WARNING"):
             link = _deliver(
                 factories.RecordingFactory(),
-                summary_preview=SUMMARY,
+                summary_result=SUMMARY_RESULT,
                 checkpoint=checkpoint,
             )
 
@@ -205,7 +221,7 @@ def test_a_chat_failure_never_breaks_the_drive_delivery(failure, caplog):
 
 def test_the_calls_to_chat_cannot_hang_the_delivery(side_service):
     """A short timeout bounds how long Chat can hold the Drive and e-mail steps."""
-    _deliver(factories.RecordingFactory(), summary_preview=SUMMARY)
+    _deliver(factories.RecordingFactory(), summary_result=SUMMARY_RESULT)
 
     calls = [c for c in side_service.calls if c.request.url == DELIVERIES]
     assert calls
@@ -213,3 +229,112 @@ def test_the_calls_to_chat_cannot_hang_the_delivery(side_service):
         timeout = call.request.req_kwargs.get("timeout")
         assert timeout is not None
         assert (max(timeout) if isinstance(timeout, tuple) else timeout) <= 10
+
+
+@pytest.mark.parametrize(
+    "summary_result",
+    [
+        {"success": False},
+        {"success": True},  # no job: the step produced no report
+        {"success": False, "job_id": "job-1"},
+    ],
+    ids=["failed", "no-job", "failed-with-job"],
+)
+def test_a_summary_step_without_report_announces_no_summary(
+    summary_result, side_service
+):
+    """Only a summary the step produced (success and a job) is announced."""
+    _deliver(factories.RecordingFactory(), summary_result=summary_result)
+
+    assert {b["kind"] for b in _bodies(side_service)} == {"transcript"}
+
+
+def test_a_summary_without_text_is_still_announced(side_service):
+    """The preview is optional: a report whose content is not text goes without."""
+    result = {"success": True, "job_id": "job-1", "content": {"sections": []}}
+
+    _deliver(factories.RecordingFactory(), summary_result=result)
+
+    (body,) = [b for b in _bodies(side_service) if b["kind"] == "summary"]
+    assert not body.get("preview")
+
+
+def test_the_preview_is_short(side_service):
+    """A long report only sends its beginning."""
+    result = {"success": True, "job_id": "job-1", "content": "x" * 5000}
+
+    _deliver(factories.RecordingFactory(), summary_result=result)
+
+    (body,) = [b for b in _bodies(side_service) if b["kind"] == "summary"]
+    assert 0 < len(body["preview"]) <= 500
+
+
+def test_once_announced_the_chat_step_is_marked(side_service):
+    checkpoint = _MemoryCheckpoint()
+
+    _deliver(
+        factories.RecordingFactory(),
+        summary_result=SUMMARY_RESULT,
+        checkpoint=checkpoint,
+    )
+
+    assert checkpoint.steps.get("chat")
+
+
+def test_a_retry_does_not_announce_again(side_service):
+    """A resumed delivery with the chat step done posts nothing to Chat."""
+    _deliver(
+        factories.RecordingFactory(),
+        summary_result=SUMMARY_RESULT,
+        checkpoint=_MemoryCheckpoint({"chat": True}),
+    )
+
+    assert _bodies(side_service) == []
+
+
+def test_a_failed_announcement_is_tried_again_on_retry():
+    """Chat down: the step stays open, so the next attempt announces."""
+    checkpoint = _MemoryCheckpoint()
+    recording = factories.RecordingFactory()
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.POST, DELIVERIES, status=500)
+        _deliver(recording, checkpoint=checkpoint)
+    assert not checkpoint.steps.get("chat")
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.POST, DELIVERIES, json={"ok": True})
+        _deliver(recording, checkpoint=checkpoint)
+        assert {b["kind"] for b in _bodies(rsps)} == {"transcript"}
+    assert checkpoint.steps.get("chat")
+
+
+def test_a_chat_failure_does_not_break_the_email_path(side_service):
+    """Chat timing out raises nothing: the caller goes on to the e-mail step."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.POST, DELIVERIES, body=requests.exceptions.ReadTimeout())
+        _deliver(factories.RecordingFactory(), summary_result=SUMMARY_RESULT)
+
+
+def test_no_conversation_means_nothing_to_announce(side_service):
+    """No speech: no LinTO conversation, so no transcript link and no post."""
+    _deliver(factories.RecordingFactory(), conversation_id=None)
+
+    assert _bodies(side_service) == []
+
+
+def test_nothing_is_sent_without_a_studio_front_end(settings, side_service):
+    settings.LINTO_STUDIO_FRONTEND_URL = None
+
+    _deliver(factories.RecordingFactory(), summary_result=SUMMARY_RESULT)
+
+    assert _bodies(side_service) == []
+
+
+def test_without_chat_configured_the_step_is_done(settings, side_service):
+    """Nothing to retry where there is no Chat: the step counts as done."""
+    settings.TWAKE_CHAT_SIDE_SERVICE_URL = None
+    checkpoint = _MemoryCheckpoint()
+
+    _deliver(factories.RecordingFactory(), checkpoint=checkpoint)
+
+    assert checkpoint.steps.get("chat")
