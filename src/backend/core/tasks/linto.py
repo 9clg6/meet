@@ -51,6 +51,7 @@ from core.services.recipients import (
     recording_starter,
     room_owner,
 )
+from core.services.twake_chat import announce_delivery
 from core.services.twake_drive import (
     build_linto_shortcut_filename,
     build_recording_filename,
@@ -481,6 +482,23 @@ async def _share_conversation(
             logger.exception("Share conversation error for %s, continuing", log_id)
 
 
+async def _announce_to_chat(meeting, conversation_id, summary_preview, *, checkpoint):
+    """Tell the Twake Chat side service the transcript (and summary) are ready."""
+    frontend_url = getattr(settings, "LINTO_STUDIO_FRONTEND_URL", None)
+    if not (frontend_url and conversation_id):
+        return
+    url = f"{frontend_url}/interface/conversations/{conversation_id}/transcription"
+    sent = await sync_to_async(announce_delivery)(
+        meeting.room_id, "transcript", "Meeting transcript", url
+    )
+    if summary_preview:
+        sent = sent and await sync_to_async(announce_delivery)(
+            meeting.room_id, "summary", "Meeting summary", url, summary_preview[:500]
+        )
+    if sent:
+        await checkpoint.mark("chat")
+
+
 async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
     *,
     conversation_id,
@@ -507,6 +525,11 @@ async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
     the files), or ``None`` when Twake is not configured or the upload failed.
     A ``transcript_text`` of ``None`` leaves the transcript note out.
     """
+    if not checkpoint.done("chat"):
+        await _announce_to_chat(
+            meeting, conversation_id, summary_preview, checkpoint=checkpoint
+        )
+
     twake_configured = getattr(settings, "CLOUDERY_URL", None) and getattr(
         settings, "CLOUDERY_TOKEN", None
     )
