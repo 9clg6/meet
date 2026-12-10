@@ -50,9 +50,14 @@ def chat_configured(settings):
 
 
 def _deliver(
-    recording, *, summary_result=None, checkpoint=None, conversation_id="conv-1"
+    recording,
+    *,
+    summary_result=None,
+    checkpoint=None,
+    conversation_id="conv-1",
+    owner=None,
 ):
-    owner = factories.UserFactory(sub="owner-sub")
+    owner = owner or factories.UserFactory(sub="owner-sub")
     # Expected signature: _deliver_to_twake(..., summary_result=None, ...) where
     # summary_result is the dict of _summarize_conversation (None/{} = no summary).
     extra = {} if summary_result is None else {"summary_result": summary_result}
@@ -296,14 +301,15 @@ def test_a_failed_announcement_is_tried_again_on_retry():
     """Chat down: the step stays open, so the next attempt announces."""
     checkpoint = _MemoryCheckpoint()
     recording = factories.RecordingFactory()
+    owner = factories.UserFactory(sub="owner-sub")
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
         rsps.add(responses.POST, DELIVERIES, status=500)
-        _deliver(recording, checkpoint=checkpoint)
+        _deliver(recording, checkpoint=checkpoint, owner=owner)
     assert not checkpoint.steps.get("chat")
 
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
         rsps.add(responses.POST, DELIVERIES, json={"ok": True})
-        _deliver(recording, checkpoint=checkpoint)
+        _deliver(recording, checkpoint=checkpoint, owner=owner)
         assert {b["kind"] for b in _bodies(rsps)} == {"transcript"}
     assert checkpoint.steps.get("chat")
 
