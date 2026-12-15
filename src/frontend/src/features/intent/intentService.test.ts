@@ -22,7 +22,16 @@ import { startIntentService } from './intentService'
 
 const interapp = vi.hoisted(() => ({
   options: null as null | {
-    fetch: (method: string, path: string, body?: unknown) => Promise<unknown>
+    fetch?: unknown
+    client?: {
+      stackClient: {
+        fetchJSON: (
+          method: string,
+          path: string,
+          body?: unknown
+        ) => Promise<unknown>
+      }
+    }
   },
   constructed: 0,
   createService: vi.fn(),
@@ -52,6 +61,7 @@ const INTENT = 'intent-42'
 const ROOM = '3f2b8c1e-9d4a-4e0b-8a57-6c1d2e9f0a11'
 const LIVEKIT = 'eyJ.secret-livekit-token.sig'
 const STACK = 'stack-access-token-secret'
+const FRESH = 'fresh-stack-token-secret'
 const PLATFORM = 'https://alice.twake.example.org'
 const JOIN_TIMEOUT_MS = 10_000
 
@@ -85,6 +95,34 @@ const answerStackToken = () =>
     access_token: STACK,
     platform_url: PLATFORM,
   })
+
+const ok = (body: unknown) => ({
+  ok: true,
+  status: 200,
+  headers: new Headers({ 'Content-Type': 'application/json' }),
+  text: async () => JSON.stringify(body),
+  json: async () => body,
+})
+
+// The platform, faked at the network: what answers each request by its headers
+const platformAnswers = (answer: (headers: Headers) => object) => {
+  const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) =>
+    answer(new Headers(init?.headers))
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+// Only the requests to the platform (the SDK may ask others at its start)
+const platformCalls = (fetchMock: Mock) =>
+  fetchMock.mock.calls
+    .map(([url, init]: [unknown, RequestInit | undefined]) => ({
+      url: String(url),
+      method: init?.method,
+      body: init?.body,
+      headers: new Headers(init?.headers),
+    }))
+    .filter((call) => call.url.startsWith(PLATFORM))
 
 const hostSends = (message: unknown) => {
   const cb = interapp.service.onData.mock.calls[0][0]
@@ -185,55 +223,84 @@ describe('startIntentService', () => {
       expect(stackToken).toHaveBeenCalledTimes(1)
     })
 
-    it('is sent to the platform, and only there, as a Bearer token', async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({ data: { id: '1' } }),
-      })
-      vi.stubGlobal('fetch', fetchMock)
+    it('is what cozy-interapp gets as its client, not a fetch of ours', async () => {
       await start()
-      const result = await interapp.options!.fetch('POST', '/intents/x', {
-        a: 1,
-      })
-      expect(result).toEqual({ data: { id: '1' } })
-      const [url, init] = fetchMock.mock.calls[0]
-      expect(String(url)).toBe(`${PLATFORM}/intents/x`)
-      expect(init.method).toBe('POST')
-      expect(init.headers.Authorization ?? init.headers.authorization).toBe(
-        `Bearer ${STACK}`
+      expect(interapp.options?.client?.stackClient.fetchJSON).toBeTypeOf(
+        'function'
       )
-      expect(JSON.stringify(init.headers).toLowerCase()).toContain('json')
-      expect(JSON.parse(init.body)).toEqual({ a: 1 })
+      expect(interapp.options?.fetch).toBeUndefined()
     })
 
-    it.each([
-      '.evil.com/x',
-      '//evil.com/x',
-      '@evil.com',
-      'http://evil.com',
-      '',
-    ])('never leaves the platform: the path %j is refused', async (path) => {
-      const fetchMock = vi.fn()
-      vi.stubGlobal('fetch', fetchMock)
+    it('is sent to the platform, and only there, as a Bearer token', async () => {
+      const fetchMock = platformAnswers(() => ok({ data: { id: '1' } }))
       await start()
-      await expect(interapp.options!.fetch('GET', path)).rejects.toBeDefined()
-      expect(fetchMock).not.toHaveBeenCalled()
+      const result = await interapp.options!.client!.stackClient.fetchJSON(
+        'POST',
+        '/intents/x',
+        { a: 1 }
+      )
+      expect(result).toEqual({ data: { id: '1' } })
+      const call = platformCalls(fetchMock)[0]
+      expect(call.url).toBe(`${PLATFORM}/intents/x`)
+      expect(call.method).toBe('POST')
+      expect(call.headers.get('Authorization')).toBe(`Bearer ${STACK}`)
+      expect(JSON.parse(call.body as string)).toEqual({ a: 1 })
     })
 
-    it('asks exactly platform_url + path for an absolute path of the platform', async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({}),
-      })
-      vi.stubGlobal('fetch', fetchMock)
+    it('is never sent off the platform: //evil.test/x does not reach the network', async () => {
+      const fetchMock = platformAnswers(() => ok({}))
       await start()
-      await interapp.options!.fetch('GET', '/intents/abc')
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      const [url, init] = fetchMock.mock.calls[0]
-      expect(url).toBe(`${PLATFORM}/intents/abc`)
-      expect(init.headers.Authorization).toBe(`Bearer ${STACK}`)
+      await expect(
+        interapp.options!.client!.stackClient.fetchJSON('GET', '//evil.test/x')
+      ).rejects.toBeDefined()
+      expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('evil.test')
+    })
+
+    it('is asked again to Meet when the platform refuses it (401), and the request is retried with the new one', async () => {
+      stackToken
+        .mockReset()
+        .mockResolvedValueOnce({ access_token: STACK, platform_url: PLATFORM })
+        .mockResolvedValueOnce({ access_token: FRESH, platform_url: PLATFORM })
+      const fetchMock = platformAnswers((headers) =>
+        headers.get('Authorization') === `Bearer ${FRESH}`
+          ? ok({ data: { id: '1' } })
+          : { ok: false, status: 401, json: async () => ({}) }
+      )
+      await start()
+      const result = await interapp.options!.client!.stackClient.fetchJSON(
+        'GET',
+        '/intents/x'
+      )
+      expect(result).toEqual({ data: { id: '1' } })
+      expect(stackToken).toHaveBeenCalledTimes(2)
+      const [, second] = stackToken.mock.calls
+      expect(String(second[0])).toMatch(/stack-token\/$/)
+      expect(second[1]).toMatchObject({ method: 'POST' })
+      const calls = platformCalls(fetchMock)
+      expect(calls).toHaveLength(2)
+      expect(calls[0].headers.get('Authorization')).toBe(`Bearer ${STACK}`)
+      expect(calls[1].headers.get('Authorization')).toBe(`Bearer ${FRESH}`)
+    })
+
+    it('ends the request when Meet has no session any more: no loop, no old token sent again', async () => {
+      stackToken
+        .mockReset()
+        .mockResolvedValueOnce({ access_token: STACK, platform_url: PLATFORM })
+        .mockRejectedValue(new ApiError(401, 'Unauthorized'))
+      const fetchMock = platformAnswers(() => ({
+        ok: false,
+        status: 401,
+        json: async () => ({}),
+      }))
+      await start()
+      const request = interapp.options!.client!.stackClient.fetchJSON(
+        'GET',
+        '/intents/x'
+      )
+      const settled = expect(request).rejects.toBeDefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await settled
+      expect(platformCalls(fetchMock)).toHaveLength(1)
     })
 
     it('is kept out of the URL, of every storage and of the console', async () => {

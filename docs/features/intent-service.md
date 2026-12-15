@@ -11,8 +11,10 @@ one error alone).
 1. It reads `intent` from the URL. Without it, it does nothing.
 2. `POST /api/v1.0/stack-token/` (the Meet session) gives a stack access token
    and the `platform_url` of the user. The token is only sent to that
-   platform, as a Bearer token, by the `fetch` given to `cozy-interapp`. It is
-   never logged, stored or put in a URL.
+   platform, as a Bearer token, by the Twake SDK (`@linagora/twake-sdk`) given
+   to `cozy-interapp` as its client. When the platform refuses it, the SDK
+   asks the Meet API for another one. It is never logged, stored or put in a
+   URL.
 3. `createService(intent)` opens the service. Without it in 10 s the page
    shows an error.
 4. `getData()` must answer the data below, else the host gets

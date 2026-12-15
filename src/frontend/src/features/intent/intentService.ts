@@ -1,4 +1,5 @@
 import * as interapp from 'cozy-interapp'
+import { createSdk } from '@linagora/twake-sdk'
 import type { IntentServiceAPI } from 'cozy-interapp'
 import { ApiError } from '@/api/ApiError'
 import { fetchApi } from '@/api/fetchApi'
@@ -66,28 +67,28 @@ const parseData = (data: unknown): IntentJoin | null => {
   }
 }
 
-// The fetch of cozy-interapp: only to the platform, with the stack token
-const platformFetch =
-  ({ access_token, platform_url }: StackToken) =>
-  async (method: string, path: string, body?: unknown) => {
-    // Never leave platform_url: one leading slash, not `//host`
-    if (!/^\/(?!\/)/.test(path)) throw new Error('Invalid platform path')
-    const response = await fetch(`${platform_url}${path}`, {
-      method,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${access_token}`,
-      },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
-    })
-    if (!response.ok) throw new Error(`Platform error ${response.status}`)
-    return response.json()
-  }
-
 const isStackToken = (token: Partial<StackToken> | undefined) =>
   typeof token?.access_token === 'string' &&
   typeof token.platform_url === 'string'
+
+const fetchStackToken = () =>
+  fetchApi<StackToken>('stack-token/', { method: 'POST' })
+
+// The client of cozy-interapp: the Twake SDK, on the stack token of the Meet
+// API, asked again when the platform refuses it (null: the SDK logs out)
+const platformClient = (first: StackToken) =>
+  createSdk({
+    platformURL: first.platform_url,
+    getAccessToken: async (reason) => {
+      if (reason === 'init') return { accessToken: first.access_token }
+      try {
+        const token = await fetchStackToken()
+        return isStackToken(token) ? { accessToken: token.access_token } : null
+      } catch {
+        return null
+      }
+    },
+  })
 
 type IntentsClass = typeof interapp.default
 const isClass = (value: unknown): value is IntentsClass =>
@@ -169,7 +170,7 @@ export const startIntentService = (
     try {
       const Intents = intentsClass()
       if (!Intents) throw new Error('cozy-interapp: Intents class not found')
-      api = await new Intents({ fetch: platformFetch(token) }).createService(
+      api = await new Intents({ client: platformClient(token) }).createService(
         intent,
         window
       )
@@ -208,7 +209,7 @@ export const startIntentService = (
   const start = async () => {
     let token: StackToken | undefined
     try {
-      token = await fetchApi<StackToken>('stack-token/', { method: 'POST' })
+      token = await fetchStackToken()
     } catch (error) {
       if (isClosed) return
       return fail(isUnauthenticated(error) ? 'unauthenticated' : 'unreachable')

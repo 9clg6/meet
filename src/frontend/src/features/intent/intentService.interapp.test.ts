@@ -44,13 +44,15 @@ describe('startIntentService through the real cozy-interapp', () => {
     })
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          data: { id: INTENT, attributes: { client: CLIENT } },
-        }),
-      })
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: { id: INTENT, attributes: { client: CLIENT } },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+      )
     )
   })
 
@@ -75,10 +77,13 @@ describe('startIntentService through the real cozy-interapp', () => {
       expect(typesPosted()).toEqual([`intent-${INTENT}:ready`])
     )
     expect(fetch).toHaveBeenCalledTimes(1)
-    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
-    expect(url).toBe(`${PLATFORM}/intents/${INTENT}`)
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [
+      string | URL,
+      RequestInit,
+    ]
+    expect(String(url)).toBe(`${PLATFORM}/intents/${INTENT}`)
     expect(init.method).toBe('GET')
-    expect((init.headers as Record<string, string>).Authorization).toBe(
+    expect(new Headers(init.headers).get('Authorization')).toBe(
       `Bearer ${STACK}`
     )
 
