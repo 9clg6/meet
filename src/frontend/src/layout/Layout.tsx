@@ -7,6 +7,7 @@ import { Footer } from '@/layout/Footer'
 import { ScreenReaderAnnouncer } from '@/primitives'
 import { SkipLink, MAIN_CONTENT_ID } from './SkipLink'
 import { SupportWidget } from '@/features/support/components/SupportWidget'
+import { TwakeBar } from '@/features/twake/TwakeBar'
 
 export type Layout = 'fullpage' | 'centered'
 
@@ -36,6 +37,7 @@ export const Layout = ({ children }: { children: ReactNode }) => {
           height: !showFooter ? '100%' : undefined,
         }}
       >
+        <TwakeBar />
         {showHeader && <Header />}
         <main
           id={MAIN_CONTENT_ID}
