@@ -1,8 +1,12 @@
 import * as interapp from 'cozy-interapp'
-import { createSdk } from '@linagora/twake-sdk'
 import type { IntentServiceAPI } from 'cozy-interapp'
 import { ApiError } from '@/api/ApiError'
-import { fetchApi } from '@/api/fetchApi'
+import {
+  fetchStackToken,
+  isStackToken,
+  platformClient,
+  type StackToken,
+} from '@/features/twake/platformClient'
 import type { HostBridge, HostJoin } from './intentEvents'
 
 /*
@@ -34,8 +38,6 @@ export type IntentHandlers = {
   onError: (code: IntentFailure) => void
 }
 
-type StackToken = { access_token: string; platform_url: string }
-
 // No usable session: a 401, or the 409 of a session from before the
 // `workplaceFqdn` scope (it has no twake_instance)
 const isUnauthenticated = (error: unknown) =>
@@ -66,29 +68,6 @@ const parseData = (data: unknown): IntentJoin | null => {
     ...(typeof displayName === 'string' && { displayName }),
   }
 }
-
-const isStackToken = (token: Partial<StackToken> | undefined) =>
-  typeof token?.access_token === 'string' &&
-  typeof token.platform_url === 'string'
-
-const fetchStackToken = () =>
-  fetchApi<StackToken>('stack-token/', { method: 'POST' })
-
-// The client of cozy-interapp: the Twake SDK, on the stack token of the Meet
-// API, asked again when the platform refuses it (null: the SDK logs out)
-const platformClient = (first: StackToken) =>
-  createSdk({
-    platformURL: first.platform_url,
-    getAccessToken: async (reason) => {
-      if (reason === 'init') return { accessToken: first.access_token }
-      try {
-        const token = await fetchStackToken()
-        return isStackToken(token) ? { accessToken: token.access_token } : null
-      } catch {
-        return null
-      }
-    },
-  })
 
 type IntentsClass = typeof interapp.default
 const isClass = (value: unknown): value is IntentsClass =>
