@@ -1124,6 +1124,8 @@ class Base(Configuration):
     LINTO_LLM_SUMMARY_TIMEOUT = values.IntegerValue(
         600, environ_name="LINTO_LLM_SUMMARY_TIMEOUT", environ_prefix=None
     )
+    # Forces one publication template for every summary service. Unset, each
+    # summary is exported with the template of its own service.
     LINTO_PUBLICATION_TEMPLATE_ID = values.Value(
         None, environ_name="LINTO_PUBLICATION_TEMPLATE_ID", environ_prefix=None
     )

@@ -124,7 +124,7 @@ def _patch_sdk(stack, *, summary=None, services=None):
         handle.on.side_effect = _on
         sdk.summarize = mock.AsyncMock(return_value=handle)
         sdk.get_publication_templates = mock.AsyncMock(
-            return_value=[{"_id": "tpl-1", "is_default": True}]
+            return_value=[{"_id": "tpl-default", "is_default": True}]
         )
         sdk.export_with_template = mock.AsyncMock(return_value=b"%PDF")
     return sdk
@@ -368,9 +368,12 @@ class TestHappyPath:
             linto_task._process_bot_live_summary_sync(str(room.id))
 
         sdk.summarize.assert_awaited_once_with("conv-1", "llm")
+        # No template id: Studio exports with the template of the service,
+        # never the organization's default one.
         sdk.export_with_template.assert_awaited_once_with(
-            job_id="job-1", format="pdf", template_id="tpl-1", conversation_id="conv-1"
+            job_id="job-1", format="pdf", template_id=None, conversation_id="conv-1"
         )
+        sdk.get_publication_templates.assert_not_called()
         sdk.download_conversation.assert_not_called()
         assert marked == ["tag", "move", "summary", "document", "share", "email"]
 
@@ -381,6 +384,27 @@ class TestHappyPath:
         assert filename.endswith(".pdf")
         assert content == b"%PDF"
         assert mimetype == "application/pdf"
+
+    def test_the_configured_template_overrides_the_service_one(
+        self, no_twake, fast_resolve
+    ):
+        """A template set for the instance wins over the service's one."""
+        no_twake.LINTO_PUBLICATION_TEMPLATE_ID = "tpl-forced"
+        recipient = factories.UserFactory(email="starter@example.com")
+        room = _make_room(starter=recipient)
+        with contextlib.ExitStack() as stack:
+            sdk = _patch_sdk(
+                stack, summary={"content": "## Key points", "jobId": "job-1"}
+            )
+            _patch_service(stack)
+            linto_task._process_bot_live_summary_sync(str(room.id))
+        sdk.export_with_template.assert_awaited_once_with(
+            job_id="job-1",
+            format="pdf",
+            template_id="tpl-forced",
+            conversation_id="conv-1",
+        )
+        sdk.get_publication_templates.assert_not_called()
 
     def test_summarizes_with_the_service_chosen_in_the_panel(
         self, no_twake, fast_resolve

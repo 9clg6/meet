@@ -382,49 +382,34 @@ async def _generate_document(
         # Summary available: export via publication template
         try:
             job_id = summary_result["job_id"]
-            template_id = getattr(settings, "LINTO_PUBLICATION_TEMPLATE_ID", None)
-            if not template_id:
-                result = await linto.get_publication_templates()
-                templates = (
-                    result.get("templates", result)
-                    if isinstance(result, dict)
-                    else result
-                )
-                if isinstance(templates, list) and templates:
-                    default = next(
-                        (t for t in templates if t.get("is_default")),
-                        templates[0],
-                    )
-                    template_id = default.get("id") or default.get("_id")
-
-            if template_id:
-                logger.info(
-                    "Exporting %s for %s (job=%s, template=%s)",
-                    pub_format,
-                    log_id,
-                    job_id,
-                    template_id,
-                )
-                pdf_content = await linto.export_with_template(
-                    job_id=job_id,
-                    format=pub_format,
-                    template_id=template_id,
-                    # Studio scopes the export by the conversation.
-                    conversation_id=conversation_id,
-                )
-                logger.info(
-                    "%s exported for %s: %d bytes",
-                    pub_format.upper(),
-                    log_id,
-                    len(pdf_content) if pdf_content else 0,
-                )
-                if pdf_content:
-                    await checkpoint.mark("document")
-            else:
-                logger.warning(
-                    "No publication template found for %s, skipping document",
-                    log_id,
-                )
+            # Without a template id, Studio exports with the template of the
+            # summary's service: a technical note comes out as a technical
+            # note, not in the organization's default template.
+            template_id = (
+                getattr(settings, "LINTO_PUBLICATION_TEMPLATE_ID", None) or None
+            )
+            logger.info(
+                "Exporting %s for %s (job=%s, template=%s)",
+                pub_format,
+                log_id,
+                job_id,
+                template_id or "of the service",
+            )
+            pdf_content = await linto.export_with_template(
+                job_id=job_id,
+                format=pub_format,
+                template_id=template_id,
+                # Studio scopes the export by the conversation.
+                conversation_id=conversation_id,
+            )
+            logger.info(
+                "%s exported for %s: %d bytes",
+                pub_format.upper(),
+                log_id,
+                len(pdf_content) if pdf_content else 0,
+            )
+            if pdf_content:
+                await checkpoint.mark("document")
         except Exception:
             logger.exception("Document generation error for %s, continuing", log_id)
 

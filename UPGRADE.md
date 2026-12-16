@@ -16,6 +16,27 @@ the following command inside your docker container:
 
 ## [Unreleased]
 
+### LinTO fork: the summary document follows the summary's service
+
+The document attached to a summary (email, Twake Drive) is exported with the
+template of the service the user picked: a technical note comes out in the
+"Note technique" template, a meeting report in the "Compte rendu" one. Until
+now Meet took the organization's default template ("Rapport LinTO") for every
+service.
+
+- `LINTO_PUBLICATION_TEMPLATE_ID` now forces one template for every service.
+  Leave it unset to get the template of each service.
+- Studio must give each summary service a default template (LLM Gateway,
+  `default_template_id`); a service without one falls back to the gateway's
+  default template.
+
+Changes to make in `lasuite-meet-deploy`:
+
+- meet.linagora.com (`configs/meet/meet/prd/values.yaml`): nothing, the
+  variable is not set there.
+- dev-meet (`configs/meet/meet/stg/values.yaml`): remove
+  `LINTO_PUBLICATION_TEMPLATE_ID` if it is set.
+
 ### LinTO fork: the identity exchange names the Studio root organization
 
 Studio now scopes the identity bridge to one root organization, so that the
