@@ -221,7 +221,7 @@ class TestConversationResolution:
             == linto_task._CONV_RESOLVE_ATTEMPTS
         )
         service.resolve_conversation_id.assert_called_with(
-            "org-1", "sess-1", "linto-room-123"
+            "org-1", "sess-1", "linto-room-123", session_name=f"@meet-{room.id}"
         )
         sdk.get_media.assert_not_called()
         room.refresh_from_db()

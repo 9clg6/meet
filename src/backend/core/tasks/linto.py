@@ -1337,7 +1337,7 @@ async def _resolve_summary_recipient(payload, room):
     return None
 
 
-async def _resolve_live_conversation_id(service, payload, room_id):
+async def _resolve_live_conversation_id(service, payload, room):
     """Find the Studio conversation finalized by the session DELETE.
 
     Re-queries a few times with a short delay (the conversation is stored by
@@ -1345,20 +1345,27 @@ async def _resolve_live_conversation_id(service, payload, room_id):
     some margin). Still not found → :class:`TransientError` so Celery
     retries the whole task later with back-off.
     """
+    from core.services.bot_transcription import (
+        studio_session_name,
+    )
+
     org_id = payload["org_id"]
     session_id = payload["session_id"]
     conversation_name = payload["conversation_name"]
     for attempt in range(_CONV_RESOLVE_ATTEMPTS):
         with classify_external("resolve LinTO conversation id"):
             conversation_id = await sync_to_async(service.resolve_conversation_id)(
-                org_id, session_id, conversation_name
+                org_id,
+                session_id,
+                conversation_name,
+                session_name=studio_session_name(room),
             )
         if conversation_id:
             return conversation_id
         if attempt < _CONV_RESOLVE_ATTEMPTS - 1:
             await asyncio.sleep(_CONV_RESOLVE_DELAY)
     raise TransientError(
-        f"LinTO conversation for room {room_id} not found yet "
+        f"LinTO conversation for room {room.id} not found yet "
         f"(session {session_id}, name {conversation_name})"
     )
 
@@ -1592,7 +1599,7 @@ async def _process_bot_live_summary_sync(room_id):
     # never re-queries Studio by name).
     conversation_id = payload.get("conversation_id")
     if not conversation_id:
-        conversation_id = await _resolve_live_conversation_id(service, payload, room_id)
+        conversation_id = await _resolve_live_conversation_id(service, payload, room)
         payload["conversation_id"] = conversation_id
         await _save_room_config(room)
         logger.info(

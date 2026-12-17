@@ -66,6 +66,7 @@ and this project adheres to
 - 🐛(backend) the summary document uses the template of the summary's service, not the organization's default one
 - 🐛(backend) the live captions and their translations go to Twake Drive, beside the recording when there is one
 - 🐛(backend) a live run during a recording transcribed after the meeting leaves it the summary
+- 🐛(backend) a live run whose session the bot ended in an empty meeting is still delivered
 - 🐛(backend) a segmented recording whose egress fails keeps what it recorded
 - 🐛(frontend) a running transcription or recording no longer asks guests to log in
 - 🐛(backend) a missing catch-up summary service ends the job at once, with a warning

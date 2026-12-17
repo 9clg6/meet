@@ -323,21 +323,64 @@ class BotTranscriptionService:
         return {"Authorization": f"Bearer {self._token}"}
 
     # ── resolution ───────────────────────────────────────────────────────
-    def resolve_conversation_id(self, org_id, session_id, name):
+    def resolve_conversation_id(self, org_id, session_id, name, session_name=None):
         """Find the Studio conversation finalized for a stopped quick session.
 
         After :meth:`stop` DELETEs the session with a unique ``&name=``,
         Studio's ``storeSessionFromStop`` stores a conversation under that
         name. We look it up by name and confirm it via
         ``type.from_session_id == session_id`` (falling back to the exact name).
-        Returns the conversation id, or ``None`` if not found yet / on error
-        (the caller retries with a short margin).
+        A session the meeting's end closed before (the bot leaves an empty
+        meeting, the Scheduler ends the session) is stored under its own name,
+        ``session_name``: found there by its session id only, that name being
+        the room's for every run. Translations are never the answer. Returns
+        the conversation id, or ``None`` if not found yet / on error (the
+        caller retries with a short margin).
         """
-        headers = self._headers()
+        items = self._conversations_named(org_id, name)
+        if items is None:
+            return None
+        # Prefer an exact session match; fall back to an exact-name match.
+        for item in items:
+            if self._from_session(item, session_id):
+                return item.get("_id") or item.get("id")
+        for item in items:
+            if item.get("name") == name and not self._is_translation(item):
+                return item.get("_id") or item.get("id")
+        if not session_name:
+            return None
+        for item in self._conversations_named(org_id, session_name) or []:
+            if self._from_session(item, session_id):
+                logger.info(
+                    "LinTO: session %s was ended without Meet, stored as %s",
+                    session_id,
+                    item.get("name"),
+                )
+                return item.get("_id") or item.get("id")
+        return None
+
+    @staticmethod
+    def _is_translation(item):
+        conv_type = item.get("type")
+        return isinstance(conv_type, dict) and conv_type.get("mode") == "translation"
+
+    def _from_session(self, item, session_id):
+        """Whether ``item`` is the conversation (not a translation) stored from
+        ``session_id``."""
+        conv_type = item.get("type")
+        return (
+            isinstance(conv_type, dict)
+            and conv_type.get("from_session_id") == session_id
+            and not self._is_translation(item)
+        )
+
+    def _conversations_named(self, org_id, name):
+        """The organization's conversations whose name contains ``name``, or
+        None on error."""
         try:
             r = requests.get(
                 f"{self.studio_base}/api/organizations/{org_id}/conversations",
-                headers=headers,
+                headers=self._headers(),
                 params={"name": name},
                 timeout=DEFAULT_TIMEOUT,
             )
@@ -355,23 +398,11 @@ class BotTranscriptionService:
             data = r.json()
         except ValueError:
             return None
-        items = (
+        return (
             data
             if isinstance(data, list)
             else (data.get("conversations") or data.get("list") or [])
         )
-        # Prefer an exact session match; fall back to an exact-name match.
-        for item in items:
-            conv_type = item.get("type") or {}
-            if (
-                isinstance(conv_type, dict)
-                and conv_type.get("from_session_id") == session_id
-            ):
-                return item.get("_id") or item.get("id")
-        for item in items:
-            if item.get("name") == name:
-                return item.get("_id") or item.get("id")
-        return None
 
     # ── conversation audio ───────────────────────────────────────────────
     def _conversation_media(self, method, conversation_id, timeout):

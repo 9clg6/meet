@@ -935,6 +935,89 @@ class TestResolveConversationId:
         )
         assert got == "c-match"
 
+    @responses.activate
+    def test_a_translation_is_never_the_answer(self, studio_settings):
+        """Translations come from the same session and contain its name."""
+        responses.get(
+            f"{STUDIO}/api/organizations/org-1/conversations",
+            json=[
+                {
+                    "_id": "c-en",
+                    "name": "linto-x - Main - en",
+                    "type": {"mode": "translation", "from_session_id": "sess-1"},
+                },
+                {
+                    "_id": "c-main",
+                    "name": "linto-x",
+                    "type": {"mode": "canonical", "from_session_id": "sess-1"},
+                },
+            ],
+            status=200,
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x"
+        )
+        assert got == "c-main"
+
+    @responses.activate
+    def test_a_session_ended_without_meet_is_found_by_its_session(
+        self, studio_settings
+    ):
+        """The bot left the empty meeting first: the Scheduler ended the
+        session and Studio stored it under the session's name."""
+        url = f"{STUDIO}/api/organizations/org-1/conversations"
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "linto-x"})],
+            json=[],
+        )
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "@meet-r"})],
+            json=[
+                {
+                    "_id": "c-before",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-0"},
+                },
+                {
+                    "_id": "c-run",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-1"},
+                },
+            ],
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x", session_name="@meet-r"
+        )
+        assert got == "c-run"
+
+    @responses.activate
+    def test_another_run_of_the_room_is_not_the_answer(self, studio_settings):
+        """The session's name is the room's for every run: only its session id
+        tells the conversation apart."""
+        url = f"{STUDIO}/api/organizations/org-1/conversations"
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "linto-x"})],
+            json=[],
+        )
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "@meet-r"})],
+            json=[
+                {
+                    "_id": "c-before",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-0"},
+                }
+            ],
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x", session_name="@meet-r"
+        )
+        assert got is None
+
 
 class TestConversationAudio:
     """The audio Studio kept for a live run (GET/HEAD .../media)."""
