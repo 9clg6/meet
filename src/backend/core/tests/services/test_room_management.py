@@ -50,6 +50,41 @@ def test_delete_room_raises_not_found(mock_create_livekit_client):
 
 
 @mock.patch("core.services.room_management.utils.create_livekit_client")
+def test_list_room_names_returns_the_open_rooms(mock_create_livekit_client):
+    """ListRooms without a filter: every room open in LiveKit."""
+    mock_api = mock.MagicMock()
+    mock_api.room.list_rooms = mock.AsyncMock(
+        return_value=mock.Mock(rooms=[mock.Mock(), mock.Mock()])
+    )
+    mock_api.room.list_rooms.return_value.rooms[0].name = "room-a"
+    mock_api.room.list_rooms.return_value.rooms[1].name = "room-b"
+    mock_api.aclose = mock.AsyncMock()
+    mock_create_livekit_client.return_value = mock_api
+
+    assert RoomManagement.list_room_names() == {"room-a", "room-b"}
+
+    request = mock_api.room.list_rooms.await_args.args[0]
+    assert list(request.names) == []
+    mock_api.aclose.assert_awaited_once()
+
+
+@mock.patch("core.services.room_management.utils.create_livekit_client")
+def test_list_room_names_raises_management_exception(mock_create_livekit_client):
+    """LiveKit out of reach raises RoomManagementException."""
+    mock_api = mock.MagicMock()
+    mock_api.room.list_rooms = mock.AsyncMock(
+        side_effect=TwirpError("internal", "boom", status=500)
+    )
+    mock_api.aclose = mock.AsyncMock()
+    mock_create_livekit_client.return_value = mock_api
+
+    with pytest.raises(RoomManagementException):
+        RoomManagement.list_room_names()
+
+    mock_api.aclose.assert_awaited_once()
+
+
+@mock.patch("core.services.room_management.utils.create_livekit_client")
 def test_delete_room_raises_management_exception(mock_create_livekit_client):
     """Unexpected Twirp errors raise RoomManagementException."""
     mock_api = mock.MagicMock()

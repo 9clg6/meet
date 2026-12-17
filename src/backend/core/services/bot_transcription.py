@@ -1343,6 +1343,31 @@ class BotTranscriptionService:
             return
         self.stop(room, enforce_permission=False)
 
+    def close_ended_runs(self):
+        """Close the runs whose LiveKit room is gone: Meet missed the room's
+        end (``room_finished``), say it was down when the room closed. Return
+        the ids of the rooms closed. Raises ``RoomManagementException`` when
+        LiveKit cannot be asked: then nothing is closed."""
+        rooms = list(models.Room.objects.filter(configuration__has_key="linto"))
+        if not rooms:
+            return []
+        open_rooms = RoomManagement.list_room_names()
+        closed = []
+        for room in rooms:
+            if str(room.id) in open_rooms:
+                continue
+            logger.warning(
+                "LinTO: room %s ended without Meet hearing it, closing its run",
+                room.id,
+            )
+            try:
+                self.teardown(room)
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.exception("LinTO: the run of room %s could not close", room.id)
+                continue
+            closed.append(str(room.id))
+        return closed
+
     def _enqueue_summary(self, room):
         try:
             from core.tasks.linto import (  # noqa: PLC0415

@@ -60,6 +60,27 @@ being deleted at the stop.
 
 Changes to make in `lasuite-meet-deploy`: none.
 
+### LinTO fork: a live run always ends with its room
+
+A live run ends when its LiveKit room closes (20 s after the last participant
+left), through the `room_finished` webhook. A webhook Meet missed (Meet
+unreachable at that moment) left the run open: no Studio conversation, no
+summary, no delivery. A reconciliation pass now closes every run whose room is
+gone, as the webhook would have.
+
+- Celery Beat runs it every `LINTO_LIVE_RECONCILE_INTERVAL_S` (60 s) when
+  `LINTO_STUDIO_BASE_URL` is set; Beat must run, as for the catch-up.
+- Beat on the solo worker can wait behind a deferred transcription for up to
+  an hour: schedule `python manage.py linto_live_reconcile` as a CronJob every
+  few minutes too, like `linto_catchup_reconcile`.
+- LiveKit out of reach: the pass closes nothing and waits for the next one.
+- Its first pass also closes a run left over from a room that ended unheard
+  before the upgrade, and delivers it late. None is expected: no Visio session
+  was left open in Studio on 2026-12-17.
+
+Changes to make in `lasuite-meet-deploy`: add the `linto_live_reconcile`
+CronJob next to `linto_catchup_reconcile`.
+
 ### LinTO fork: the identity exchange names the Studio root organization
 
 Studio now scopes the identity bridge to one root organization, so that the
