@@ -38,9 +38,8 @@ for the stack token (scope and claim, id token, stack), and:
 
 ## Limits
 
-- The stack token is asked at each page load, with the id token of the
-  session: once that id token has expired, a page loaded in the same Meet
-  session has no bar until the next sign-in.
+- A user who signs in on Meet as someone else without logging out first has no
+  bar until the next sign-in: the session is emptied, the id token with it.
 - The app in the bar is Visio: its slug (`visio`), its icon and its text logo
   (`public/assets/twake/`, the text logo sized against the 22px wordmark of
   the bar).

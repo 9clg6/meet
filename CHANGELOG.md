@@ -66,6 +66,7 @@ and this project adheres to
 
 ### Fixed
 
+- 🐛(backend) the stack token is renewed past the lifetime of the id token
 - 🐛(backend) a segmented recording whose egress fails keeps what it recorded
 - 🐛(frontend) a running transcription or recording no longer asks guests to log in
 - 🐛(backend) a missing catch-up summary service ends the job at once, with a warning
