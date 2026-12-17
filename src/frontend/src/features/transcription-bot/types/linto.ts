@@ -135,7 +135,7 @@ export const LINTO_METADATA_CATCHUP_KEY = 'linto_transcription_catchup'
 // participant then sees the recording indicator, '0' for a text-only run.
 export const LINTO_METADATA_KEEP_AUDIO_KEY = 'linto_transcription_keep_audio'
 // '1' when the run only shows captions: started while the meeting is recorded,
-// it keeps nothing (the recording is the meeting's memory).
+// it only files its captions beside the recording (the meeting's memory).
 export const LINTO_METADATA_CAPTIONS_ONLY_KEY =
   'linto_transcription_captions_only'
 

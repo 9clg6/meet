@@ -10,8 +10,9 @@ import { useLintoStatus } from '../hooks/useLintoStatus'
 /**
  * Ambient pill shown to EVERY participant while a LinTO bot runs — independent
  * of whether the panel is open. Red means something is kept: a run of its own
- * ("Live transcription"). Live captions beside a recording keep nothing: a
- * neutral "Live captions" pill, which stays neutral once the recording stops.
+ * ("Live transcription"). Live captions beside a recording only file their
+ * text beside it: a neutral "Live captions" pill, which stays neutral once the
+ * recording stops.
  *
  * It reads the dedicated LiveKit room-metadata flags (pushed by the backend at
  * start, cleared at stop), NOT `recording_mode`: that keeps it clear of the

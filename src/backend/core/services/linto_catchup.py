@@ -137,8 +137,8 @@ def recording_owner(recording: models.Recording):
 
 def live_run_active(room) -> bool:
     """A live run of its own that offers the catch-up serves the late joiners
-    (``linto/catchup``). Live captions on top of a recording keep nothing, and
-    a run whose option is off offers nothing: the recording's brief serves."""
+    (``linto/catchup``). Live captions on top of a recording do not serve it,
+    and a run whose option is off offers nothing: the recording's brief serves."""
     run = (room.configuration or {}).get("linto")
     return bool(run) and not run.get("captions_only") and run.get("catchup", True)
 

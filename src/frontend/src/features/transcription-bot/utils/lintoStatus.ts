@@ -31,8 +31,8 @@ export interface LintoStatus {
   // recording indicator. Off when the backend published nothing (a text-only
   // run, or one started before the key existed).
   keepsAudio: boolean
-  // The ACTIVE run only shows captions: it keeps nothing, a recording running
-  // beside it is the meeting's memory.
+  // The ACTIVE run only shows captions: it only files its text beside the
+  // recording running alongside, the meeting's memory.
   captionsOnly: boolean
 }
 

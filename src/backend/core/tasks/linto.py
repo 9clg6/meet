@@ -9,6 +9,10 @@ Two Celery tasks live here and share the same delivery pipeline:
   bot already produced a finalized Studio conversation while transcribing the
   room live; the task resolves it and runs the SAME delivery steps, the
   meeting audio Studio kept for the run standing in for the original media.
+  A run beside a recording transcribed after the meeting (captions-only, or
+  during which such a recording started) only adds its captions and their
+  translations to the recording's Twake Drive folder: the recording makes the
+  summary.
 
 The delivery steps are factored as backend-agnostic helpers checkpointed
 through :class:`_StepCheckpoint`, so both flows are idempotent / resumable on
@@ -466,6 +470,18 @@ async def _share_conversation(
             logger.exception("Share conversation error for %s, continuing", log_id)
 
 
+async def _fetch_translations(translations_provider, log_id):
+    """The translations to save next to the transcript; none without a
+    provider or when it fails (the translations never block the delivery)."""
+    if translations_provider is None:
+        return []
+    try:
+        return await translations_provider()
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("Translations of %s not fetched", log_id)
+        return []
+
+
 async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
     *,
     conversation_id,
@@ -479,6 +495,8 @@ async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
     extra_files_provider,
     log_id,
     checkpoint,
+    translations_provider=None,
+    live=False,
 ):
     """Upload transcript/media/shortcut/document to Twake Drive (soft-fail).
 
@@ -491,6 +509,10 @@ async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
     a resume, the one a previous attempt checkpointed, so the email still links
     the files), or ``None`` when Twake is not configured or the upload failed.
     A ``transcript_text`` of ``None`` leaves the transcript note out.
+    ``translations_provider`` is an optional async callable returning the live
+    run's translations as ``(target, text)``, each saved as a note next to the
+    transcript; a failure only leaves them out. ``live`` names the notes and the
+    shortcut as the live run's, apart from the recording's in the same folder.
     """
     twake_configured = getattr(settings, "CLOUDERY_URL", None) and getattr(
         settings, "CLOUDERY_TOKEN", None
@@ -522,13 +544,32 @@ async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
                 instance, drive_token, meeting, language=language
             )
 
+            notes = []
             if transcript_text is not None:
+                notes.append(
+                    (
+                        build_transcript_filename(meeting, language, live=live),
+                        transcript_text,
+                    )
+                )
+            for target, text in await _fetch_translations(
+                translations_provider, log_id
+            ):
+                notes.append(
+                    (
+                        build_transcript_filename(
+                            meeting, language, live=live, target=target
+                        ),
+                        text,
+                    )
+                )
+            for filename, text in notes:
                 await save_file(
                     instance=instance,
                     token=drive_token,
                     dir_id=dir_id,
-                    filename=build_transcript_filename(meeting, language),
-                    content=transcript_text,
+                    filename=filename,
+                    content=text,
                     content_type="text/vnd.cozy.note+markdown",
                 )
 
@@ -556,7 +597,7 @@ async def _deliver_to_twake(  # noqa: PLR0913 - delivery needs the full context
                     instance=instance,
                     token=drive_token,
                     dir_id=dir_id,
-                    filename=build_linto_shortcut_filename(language),
+                    filename=build_linto_shortcut_filename(language, live=live),
                     content=shortcut_content,
                     content_type="application/x-url",
                 )
@@ -1410,6 +1451,80 @@ def _live_audio_files(service, conversation_id, meeting, language, log_id):
     return _provide
 
 
+def _live_translations(linto, media):
+    """``translations_provider`` of a live run: the text of each translation
+    Studio stored under the run's conversation, as ``(target, text)``."""
+
+    async def _provide():
+        translations = []
+        child_ids = (
+            ((media.type or {}).get("child_conversations") or []) if media else []
+        )
+        for child_id in child_ids:
+            child = await linto.get_media(child_id)
+            if (child.type or {}).get("mode") != "translation":
+                continue
+            target = child.locale
+            if isinstance(target, list):
+                target = target[0] if target else None
+            text = child.full_text or ""
+            if target and text:
+                translations.append((target, text))
+        return translations
+
+    return _provide
+
+
+@sync_to_async
+def _beside_recording(payload):
+    """The recording a captions-only run ran beside, whose Twake Drive folder
+    receives the captions, or None when it is gone."""
+    recording_id = payload.get("beside_recording_id")
+    if not recording_id:
+        return None
+    return (
+        models.Recording.objects.select_related("room").filter(id=recording_id).first()
+    )
+
+
+async def _deliver_live_artifacts(*, linto, media, payload, room, recipient_user):
+    """Deliver a run beside a recording: its captions, their translations and
+    a shortcut to its Studio conversation go to the Twake Drive folder of the
+    recording, which owns the summary, the audio and the email. Drops the
+    pending marker once done."""
+    room_id = str(room.id)
+    conversation_id = payload["conversation_id"]
+    checkpoint = _room_summary_checkpoint(room)
+    await _tag_and_move(linto, conversation_id, room_id, checkpoint)
+    await _share_conversation(
+        linto, conversation_id, recipient_user, room_id, checkpoint
+    )
+    meeting = await _beside_recording(payload) or SimpleNamespace(
+        created_at=datetime.fromisoformat(payload["stopped_at"]), room=room
+    )
+    await _deliver_to_twake(
+        conversation_id=conversation_id,
+        recipient_user=recipient_user,
+        transcript_text=(media.full_text or "") if media else "",
+        pdf_content=None,
+        pub_filename=None,
+        pub_mime=None,
+        meeting=meeting,
+        language=recipient_user.language if recipient_user else None,
+        extra_files_provider=None,
+        log_id=room_id,
+        checkpoint=checkpoint,
+        translations_provider=_live_translations(linto, media),
+        live=True,
+    )
+    await _clear_linto_summary(room)
+    logger.info(
+        "LinTO live artifacts delivered for room %s (conversation %s)",
+        room_id,
+        conversation_id,
+    )
+
+
 @task(**{**_RETRY_KWARGS, "base": LiveSummaryTask})
 def process_bot_live_summary(self, room_id):
     """Summarize + deliver a LinTO bot's OWN live-transcription conversation.
@@ -1422,7 +1537,10 @@ def process_bot_live_summary(self, room_id):
     it resolves the Studio conversation that the session DELETE finalized,
     then reuses the shared tag/summary/export/share/Twake/email delivery helpers;
     the meeting audio Studio kept for the run (``keepAudio`` channel) goes to
-    Twake Drive as an OGG when it is available, never blocking the rest.
+    Twake Drive as an OGG when it is available, never blocking the rest, and so
+    do the translations of the captions. A run beside a recording transcribed
+    after the meeting (``artifacts_only`` payload) only delivers its captions,
+    translations and Studio shortcut, in the recording's folder.
 
     Progress is checkpointed in ``room.configuration["linto_summary"]["steps"]``
     so a retry resumes; only transient failures retry (conversation not stored
@@ -1501,6 +1619,16 @@ async def _process_bot_live_summary_sync(room_id):
             room_id,
         )
 
+    if payload.get("artifacts_only"):
+        await _deliver_live_artifacts(
+            linto=linto,
+            media=media,
+            payload=payload,
+            room=room,
+            recipient_user=recipient_user,
+        )
+        return
+
     # 4. Tag + move + summarize + document (recipient-independent).
     await _tag_and_move(linto, conversation_id, room_id, checkpoint)
     summary_result = await _summarize_live_run(
@@ -1540,6 +1668,7 @@ async def _process_bot_live_summary_sync(room_id):
         ),
         log_id=room_id,
         checkpoint=checkpoint,
+        translations_provider=_live_translations(linto, media),
     )
 
     recipient_users = (

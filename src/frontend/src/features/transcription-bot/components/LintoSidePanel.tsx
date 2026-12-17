@@ -187,7 +187,8 @@ export const LintoSidePanel = () => {
     try {
       // The recap email always goes out: the answer says to whom, and whether
       // it holds a summary (shared with the participants) or the transcript.
-      // Captions only: nothing goes out, the panel itself shows the stop.
+      // Captions only: the recording sends the email, the panel itself shows
+      // the stop.
       const result = await stopLintoLive({ roomId, token })
       if (result.status === 'stopped' && result.captions_only !== true) {
         notifyLintoSummarySaving({

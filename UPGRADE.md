@@ -37,6 +37,29 @@ Changes to make in `lasuite-meet-deploy`:
 - dev-meet (`configs/meet/meet/stg/values.yaml`): remove
   `LINTO_PUBLICATION_TEMPLATE_ID` if it is set.
 
+### LinTO fork: every live artifact goes to Twake Drive, one summary per meeting
+
+The live run's captions and their translations are no longer lost:
+
+- A live run alone makes the summary from its captions, as before, and now also
+  puts one note per translation next to the transcript in Twake Drive
+  (`{date} - Transcript (en)`).
+- A run beside a recording transcribed after the meeting (the captions shown
+  during a recording, or a run during which such a recording started) no
+  longer deletes its Studio conversation. Its captions, their translations and
+  a shortcut to it go to the recording's Twake Drive folder (`Live
+  transcript`), shared with the recipient in Studio. The recording alone makes
+  the summary and sends the email.
+- Beside a video recording without transcription, the captions are the
+  meeting's only transcript: they are delivered like a run of its own
+  (transcript, translations, email), without summary since the captions panel
+  offers none.
+
+The Studio conversation of such a run is now kept like any other, instead of
+being deleted at the stop.
+
+Changes to make in `lasuite-meet-deploy`: none.
+
 ### LinTO fork: the identity exchange names the Studio root organization
 
 Studio now scopes the identity bridge to one root organization, so that the

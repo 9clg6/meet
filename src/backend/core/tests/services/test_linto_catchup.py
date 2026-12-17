@@ -618,7 +618,7 @@ def test_a_live_run_of_its_own_serves_instead(active_transcript, studio):
 def test_live_captions_leave_the_brief_to_the_recording(
     active_transcript, studio, no_speaker_identification
 ):
-    """Live captions on top of the recording keep nothing: the audio brief runs."""
+    """Live captions on top of the recording do not serve it: the audio brief runs."""
     room = active_transcript.room
     room.configuration = {"linto": {"session_id": "s1", "captions_only": True}}
     room.save()
