@@ -44,32 +44,40 @@ LABELS = {
         "meeting": "Meeting",
         "summary": "Summary",
         "transcript": "Transcript",
+        "live_transcript": "Live transcript",
         "recording": "Recording",
         "linto_shortcut": "More details in LinTO",
+        "linto_live_shortcut": "Live transcript in LinTO",
     },
     "fr": {
         "meetings_root": "Réunions",
         "meeting": "Réunion",
         "summary": "Résumé",
         "transcript": "Transcription",
+        "live_transcript": "Transcription en direct",
         "recording": "Enregistrement",
         "linto_shortcut": "Plus de détails dans LinTO",
+        "linto_live_shortcut": "Transcription en direct dans LinTO",
     },
     "ru": {
         "meetings_root": "Встречи",
         "meeting": "Встреча",
         "summary": "Резюме",
         "transcript": "Расшифровка",
+        "live_transcript": "Расшифровка в реальном времени",
         "recording": "Запись",
         "linto_shortcut": "Подробнее в LinTO",
+        "linto_live_shortcut": "Расшифровка в реальном времени в LinTO",
     },
     "vi": {
         "meetings_root": "Cuộc họp",
         "meeting": "Cuộc họp",
         "summary": "Tóm tắt",
         "transcript": "Bản chép lời",
+        "live_transcript": "Bản chép lời trực tiếp",
         "recording": "Bản ghi",
         "linto_shortcut": "Xem thêm trong LinTO",
+        "linto_live_shortcut": "Bản chép lời trực tiếp trong LinTO",
     },
 }
 
@@ -108,9 +116,16 @@ def build_transcript_document_filename(recording, extension, language=None):
     )
 
 
-def build_transcript_filename(recording, language=None):
-    """Name of the raw transcript note: `{date} - Transcript.cozy-note`."""
-    return f"{meeting_date(recording)} - {get_labels(language)['transcript']}.cozy-note"
+def build_transcript_filename(recording, language=None, *, live=False, target=None):
+    """Name of a raw transcript note: `{date} - Transcript.cozy-note`.
+
+    ``live`` names the captions of a live run kept beside a recording (`Live
+    transcript`), ``target`` a translation (`Transcript (en)`).
+    """
+    label = get_labels(language)["live_transcript" if live else "transcript"]
+    if target:
+        label = f"{label} ({target})"
+    return f"{meeting_date(recording)} - {label}.cozy-note"
 
 
 def build_recording_filename(recording, extension, language=None):
@@ -120,9 +135,10 @@ def build_recording_filename(recording, extension, language=None):
     )
 
 
-def build_linto_shortcut_filename(language=None):
-    """Name of the shortcut to the LinTO Studio conversation."""
-    return f"{get_labels(language)['linto_shortcut']}.url"
+def build_linto_shortcut_filename(language=None, *, live=False):
+    """Name of the shortcut to the LinTO Studio conversation; ``live`` names
+    the one of a live run kept beside a recording."""
+    return f"{get_labels(language)['linto_live_shortcut' if live else 'linto_shortcut']}.url"
 
 
 def clean_instance(value):
@@ -263,7 +279,15 @@ async def ensure_directory(instance, token, path, parent_id, favorite=False):
         return dir_id
 
     dirname = path.rsplit("/", 1)[-1]
-    dir_id = await create_directory(instance, token, dirname, parent_id)
+    try:
+        dir_id = await create_directory(instance, token, dirname, parent_id)
+    except RuntimeError:
+        # Created meanwhile by another delivery of the same meeting (the live
+        # captions and the recording share the folder).
+        dir_id = await get_dir_id(instance, token, path)
+        if not dir_id:
+            raise
+        return dir_id
     if favorite:
         await put_in_favorite(instance, token, dir_id)
     return dir_id

@@ -1124,6 +1124,8 @@ class Base(Configuration):
     LINTO_LLM_SUMMARY_TIMEOUT = values.IntegerValue(
         600, environ_name="LINTO_LLM_SUMMARY_TIMEOUT", environ_prefix=None
     )
+    # Forces one publication template for every summary service. Unset, each
+    # summary is exported with the template of its own service.
     LINTO_PUBLICATION_TEMPLATE_ID = values.Value(
         None, environ_name="LINTO_PUBLICATION_TEMPLATE_ID", environ_prefix=None
     )
@@ -1186,6 +1188,10 @@ class Base(Configuration):
     # Most translation languages a live run may carry, 0 = no limit.
     LINTO_LIVE_MAX_TRANSLATIONS = values.PositiveIntegerValue(
         0, environ_name="LINTO_LIVE_MAX_TRANSLATIONS", environ_prefix=None
+    )
+    # Celery Beat closes this often the live runs whose room ended unheard.
+    LINTO_LIVE_RECONCILE_INTERVAL_S = StrictlyPositiveIntegerValue(
+        60, environ_name="LINTO_LIVE_RECONCILE_INTERVAL_S", environ_prefix=None
     )
     # Service auth to Studio (live sessions and bots need the Meeting Manager
     # role, and the SESSION and BOT permissions on the organization). Set

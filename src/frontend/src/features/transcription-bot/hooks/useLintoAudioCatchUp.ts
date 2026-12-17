@@ -210,7 +210,7 @@ export const useLintoAudioCatchUp = () => {
   const apiRoomData = useRoomData()
   const metadata = useRoomMetadata()
   // A live run of its own that offers the catch-up serves the late joiners;
-  // otherwise (live captions on top of a recording keep nothing) the
+  // otherwise (live captions on top of a recording do not serve it) the
   // recording's brief does.
   const liveServes = useLiveServesCatchUp()
   const { catchUp } = useSnapshot(audioCatchUpStore)

@@ -8,6 +8,7 @@ outbox. The shared delivery helpers are exercised for real (checkpointing in
 """
 
 # pylint: disable=redefined-outer-name,protected-access,unused-argument,no-member
+# pylint: disable=too-many-lines
 
 import contextlib
 from datetime import datetime
@@ -21,6 +22,7 @@ import pytest
 from asgiref.sync import sync_to_async
 
 from core import factories, models
+from core.services import twake_drive
 from core.services.bot_transcription import (
     BotTranscriptionException,
     BotTranscriptionService,
@@ -86,9 +88,13 @@ def fast_resolve():
 class _Media:
     """Minimal stand-in for the SDK media object."""
 
-    def __init__(self, full_text="hello world", turns=None):
+    def __init__(
+        self, full_text="hello world", turns=None, mode=None, children=(), locale=None
+    ):
         self.full_text = full_text
         self.turns = turns or []
+        self.type = {"mode": mode, "child_conversations": list(children)}
+        self.locale = locale
 
 
 def _patch_sdk(stack, *, summary=None, services=None):
@@ -124,7 +130,7 @@ def _patch_sdk(stack, *, summary=None, services=None):
         handle.on.side_effect = _on
         sdk.summarize = mock.AsyncMock(return_value=handle)
         sdk.get_publication_templates = mock.AsyncMock(
-            return_value=[{"_id": "tpl-1", "is_default": True}]
+            return_value=[{"_id": "tpl-default", "is_default": True}]
         )
         sdk.export_with_template = mock.AsyncMock(return_value=b"%PDF")
     return sdk
@@ -215,7 +221,7 @@ class TestConversationResolution:
             == linto_task._CONV_RESOLVE_ATTEMPTS
         )
         service.resolve_conversation_id.assert_called_with(
-            "org-1", "sess-1", "linto-room-123"
+            "org-1", "sess-1", "linto-room-123", session_name=f"@meet-{room.id}"
         )
         sdk.get_media.assert_not_called()
         room.refresh_from_db()
@@ -368,9 +374,12 @@ class TestHappyPath:
             linto_task._process_bot_live_summary_sync(str(room.id))
 
         sdk.summarize.assert_awaited_once_with("conv-1", "llm")
+        # No template id: Studio exports with the template of the service,
+        # never the organization's default one.
         sdk.export_with_template.assert_awaited_once_with(
-            job_id="job-1", format="pdf", template_id="tpl-1", conversation_id="conv-1"
+            job_id="job-1", format="pdf", template_id=None, conversation_id="conv-1"
         )
+        sdk.get_publication_templates.assert_not_called()
         sdk.download_conversation.assert_not_called()
         assert marked == ["tag", "move", "summary", "document", "share", "email"]
 
@@ -381,6 +390,27 @@ class TestHappyPath:
         assert filename.endswith(".pdf")
         assert content == b"%PDF"
         assert mimetype == "application/pdf"
+
+    def test_the_configured_template_overrides_the_service_one(
+        self, no_twake, fast_resolve
+    ):
+        """A template set for the instance wins over the service's one."""
+        no_twake.LINTO_PUBLICATION_TEMPLATE_ID = "tpl-forced"
+        recipient = factories.UserFactory(email="starter@example.com")
+        room = _make_room(starter=recipient)
+        with contextlib.ExitStack() as stack:
+            sdk = _patch_sdk(
+                stack, summary={"content": "## Key points", "jobId": "job-1"}
+            )
+            _patch_service(stack)
+            linto_task._process_bot_live_summary_sync(str(room.id))
+        sdk.export_with_template.assert_awaited_once_with(
+            job_id="job-1",
+            format="pdf",
+            template_id="tpl-forced",
+            conversation_id="conv-1",
+        )
+        sdk.get_publication_templates.assert_not_called()
 
     def test_summarizes_with_the_service_chosen_in_the_panel(
         self, no_twake, fast_resolve
@@ -878,3 +908,161 @@ class TestDeliveryWithoutSummary:
             _patch_service(stack)
             linto_task._process_bot_live_summary_sync(str(room.id))
         sdk.summarize.assert_awaited_once()
+
+
+class _TwakeOn:
+    """Twake Drive reachable, the room owner has an instance."""
+
+    STOPPED_AT = "2026-09-23T05:53:57+00:00"
+
+    @pytest.fixture
+    def twake_on(self, no_twake):
+        """Cloudery configured and a Studio frontend to link to."""
+        no_twake.CLOUDERY_URL = "http://cloudery.test"
+        no_twake.CLOUDERY_TOKEN = "tok"
+        no_twake.LINTO_STUDIO_FRONTEND_URL = "http://studio-front.test"
+        return no_twake
+
+    @staticmethod
+    def _medias(translations):
+        """``get_media`` answers: the run's conversation, its translations
+        (``{target: text}``) and a child that is no translation."""
+        medias = {
+            "conv-1": _Media(
+                "hello world",
+                mode="canonical",
+                children=[*(f"tr-{t}" for t in translations), "other"],
+            ),
+            "other": _Media("not a translation", mode="child"),
+        }
+        for target, text in translations.items():
+            medias[f"tr-{target}"] = _Media(text, mode="translation", locale=target)
+        return medias
+
+    def _deliver(self, payload, translations, *, failing=()):
+        """Run the delivery; return (recipient, save_file, ensure, sdk, marked)."""
+        recipient = factories.UserFactory(sub="owner-sub", email="owner@example.com")
+        room = payload.pop("room", None) or _make_room(
+            {**PAYLOAD, "stopped_at": self.STOPPED_AT, **payload}, starter=recipient
+        )
+        medias = self._medias(translations)
+
+        async def _get_media(conversation_id):
+            if conversation_id in failing:
+                raise aiohttp.ClientError("boom")
+            return medias[conversation_id]
+
+        with contextlib.ExitStack() as stack:
+            sdk = _patch_sdk(stack)
+            sdk.get_media = mock.AsyncMock(side_effect=_get_media)
+            _patch_service(stack)
+            save_file = _patch_twake(stack)
+            ensure = twake_drive.ensure_meeting_directory
+            marked = _spy_checkpoints(stack)
+            linto_task._process_bot_live_summary_sync(str(room.id))
+        room.refresh_from_db()
+        assert "linto_summary" not in room.configuration
+        return recipient, room, save_file, ensure, sdk, marked
+
+    @staticmethod
+    def _notes(save_file):
+        """The notes saved to Twake Drive: ``{filename: text}``."""
+        return {
+            c.kwargs["filename"]: c.kwargs["content"]
+            for c in save_file.await_args_list
+            if c.kwargs["content_type"] == "text/vnd.cozy.note+markdown"
+        }
+
+
+class TestLiveTranslations(_TwakeOn):
+    """The translations of the captions go to Twake Drive next to the transcript."""
+
+    def test_each_translation_is_a_note_next_to_the_transcript(
+        self, twake_on, fast_resolve
+    ):
+        """One note per translation, named after its target language."""
+        recipient, room, save_file, _, _, marked = self._deliver(
+            {}, {"en": "hello EN", "de": ""}
+        )
+        meeting = SimpleNamespace(
+            created_at=datetime.fromisoformat(self.STOPPED_AT), room=room
+        )
+        lang = recipient.language
+        assert self._notes(save_file) == {
+            build_transcript_filename(meeting, lang): "hello world",
+            # An empty translation and a child that is no translation are left out.
+            build_transcript_filename(meeting, lang, target="en"): "hello EN",
+        }
+        assert "twake" in marked
+        assert len(mail.outbox) == 1
+
+    def test_a_translation_out_of_reach_leaves_the_rest(self, twake_on, fast_resolve):
+        """Studio fails on a translation: the rest of the delivery goes out."""
+        recipient, room, save_file, _, _, marked = self._deliver(
+            {}, {"en": "hello EN"}, failing=("tr-en",)
+        )
+        meeting = SimpleNamespace(
+            created_at=datetime.fromisoformat(self.STOPPED_AT), room=room
+        )
+        lang = recipient.language
+        assert list(self._notes(save_file)) == [
+            build_transcript_filename(meeting, lang)
+        ]
+        filenames = [c.kwargs["filename"] for c in save_file.await_args_list]
+        assert build_linto_shortcut_filename(lang) in filenames
+        assert "twake" in marked
+
+
+class TestBesideARecording(_TwakeOn):
+    """A run beside a recording transcribed after the meeting only adds its
+    captions, their translations and its Studio shortcut to the recording's
+    folder: no summary, document, audio nor email."""
+
+    CAPTIONS = {"artifacts_only": True, "summary": False, "share_summary": False}
+
+    def test_the_captions_go_to_the_recordings_folder(self, twake_on, fast_resolve):
+        """Captions, translations and shortcut, named as live, in its folder."""
+        recording = factories.RecordingFactory()
+        recipient, _, save_file, ensure, sdk, marked = self._deliver(
+            {**self.CAPTIONS, "beside_recording_id": str(recording.id)},
+            {"en": "hello EN"},
+        )
+        lang = recipient.language
+        folder_meeting = ensure.await_args.args[2]
+        assert folder_meeting.id == recording.id
+        assert self._notes(save_file) == {
+            build_transcript_filename(recording, lang, live=True): "hello world",
+            build_transcript_filename(recording, lang, live=True, target="en"): (
+                "hello EN"
+            ),
+        }
+        filenames = [c.kwargs["filename"] for c in save_file.await_args_list]
+        assert build_linto_shortcut_filename(lang, live=True) in filenames
+        # Nothing else: the recording delivers its document, audio and email.
+        assert len(filenames) == 3
+        sdk.list_llm_services.assert_not_called()
+        sdk.download_conversation.assert_not_called()
+        sdk.share_conversation.assert_awaited_once()
+        assert marked == ["tag", "move", "share", "twake"]
+        assert not mail.outbox
+
+    def test_without_the_recording_the_stop_names_the_folder(
+        self, twake_on, fast_resolve
+    ):
+        """The recording is gone: the folder is named after the stop."""
+        recipient, room, save_file, ensure, _, _ = self._deliver(
+            {
+                **self.CAPTIONS,
+                "beside_recording_id": "8f0f2c4e-0000-4000-8000-000000000000",
+            },
+            {},
+        )
+        meeting = SimpleNamespace(
+            created_at=datetime.fromisoformat(self.STOPPED_AT), room=room
+        )
+        folder_meeting = ensure.await_args.args[2]
+        assert folder_meeting.created_at == meeting.created_at
+        assert list(self._notes(save_file)) == [
+            build_transcript_filename(meeting, recipient.language, live=True)
+        ]
+        assert not mail.outbox

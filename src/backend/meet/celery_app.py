@@ -56,3 +56,16 @@ if settings.LINTO_CATCHUP_ENABLED:
             "options": {"expires": settings.LINTO_CATCHUP_RECONCILE_INTERVAL_S},
         },
     }
+
+# LinTO live transcription (fork): the runs whose room ended unheard close.
+if settings.LINTO_STUDIO_BASE_URL:
+    # Not re-exported by core.tasks: see the storage polling above.
+    app.conf.imports = (*app.conf.imports, "core.tasks.linto_live")
+    app.conf.beat_schedule = {
+        **app.conf.beat_schedule,
+        "linto-live-reconcile": {
+            "task": "core.tasks.linto_live.reconcile_linto_live_runs",
+            "schedule": settings.LINTO_LIVE_RECONCILE_INTERVAL_S,
+            "options": {"expires": settings.LINTO_LIVE_RECONCILE_INTERVAL_S},
+        },
+    }

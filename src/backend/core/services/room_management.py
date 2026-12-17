@@ -123,6 +123,27 @@ class RoomManagement:
             await lkapi.aclose()
 
     @classmethod
+    @async_to_sync
+    async def list_room_names(cls) -> set[str]:
+        """The names of the rooms open in LiveKit.
+
+        Raises:
+            RoomManagementException: LiveKit could not be asked.
+        """
+
+        lkapi = utils.create_livekit_client()
+
+        try:
+            response = await lkapi.room.list_rooms(ListRoomsRequest())
+        except (TwirpError, TimeoutError) as e:
+            logger.exception("Unexpected error listing the LiveKit rooms")
+            raise RoomManagementException("Could not list the rooms") from e
+        finally:
+            await lkapi.aclose()
+
+        return {room.name for room in response.rooms}
+
+    @classmethod
     def soft_delete(cls, room: Room):
         """Soft delete a room, remove its SIP routing and close its LiveKit room."""
 

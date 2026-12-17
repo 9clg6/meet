@@ -121,7 +121,7 @@ class TestMarkStarted:
         self.banner.assert_called_once_with(room, True, user=owner, linto=linto)
         self.rec.assert_not_called()
 
-    def test_a_captions_only_run_keeps_nothing(self, studio_settings):
+    def test_a_captions_only_run_turns_every_add_on_off(self, studio_settings):
         studio_settings.LINTO_ENTITLEMENTS_ENABLED = False
         studio_settings.LINTO_LIVE_KEEP_AUDIO = True
         room, owner = _owner_room()
@@ -134,11 +134,13 @@ class TestMarkStarted:
             "record": True,
             "keep_audio": True,
             "captions_only": True,
+            "beside_recording_id": "rec-1",
         }
         result = BotTranscriptionService().mark_started(room, data, user=owner)
         assert result["captions_only"] is True
         linto = room.configuration["linto"]
         assert linto["captions_only"] is True
+        assert linto["beside_recording_id"] == "rec-1"
         for add_on in ("summary", "share_summary", "catchup", "record", "keep_audio"):
             assert linto[add_on] is False, add_on
         assert "attendees" not in linto
@@ -933,6 +935,89 @@ class TestResolveConversationId:
         )
         assert got == "c-match"
 
+    @responses.activate
+    def test_a_translation_is_never_the_answer(self, studio_settings):
+        """Translations come from the same session and contain its name."""
+        responses.get(
+            f"{STUDIO}/api/organizations/org-1/conversations",
+            json=[
+                {
+                    "_id": "c-en",
+                    "name": "linto-x - Main - en",
+                    "type": {"mode": "translation", "from_session_id": "sess-1"},
+                },
+                {
+                    "_id": "c-main",
+                    "name": "linto-x",
+                    "type": {"mode": "canonical", "from_session_id": "sess-1"},
+                },
+            ],
+            status=200,
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x"
+        )
+        assert got == "c-main"
+
+    @responses.activate
+    def test_a_session_ended_without_meet_is_found_by_its_session(
+        self, studio_settings
+    ):
+        """The bot left the empty meeting first: the Scheduler ended the
+        session and Studio stored it under the session's name."""
+        url = f"{STUDIO}/api/organizations/org-1/conversations"
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "linto-x"})],
+            json=[],
+        )
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "@meet-r"})],
+            json=[
+                {
+                    "_id": "c-before",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-0"},
+                },
+                {
+                    "_id": "c-run",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-1"},
+                },
+            ],
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x", session_name="@meet-r"
+        )
+        assert got == "c-run"
+
+    @responses.activate
+    def test_another_run_of_the_room_is_not_the_answer(self, studio_settings):
+        """The session's name is the room's for every run: only its session id
+        tells the conversation apart."""
+        url = f"{STUDIO}/api/organizations/org-1/conversations"
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "linto-x"})],
+            json=[],
+        )
+        responses.get(
+            url,
+            match=[responses.matchers.query_param_matcher({"name": "@meet-r"})],
+            json=[
+                {
+                    "_id": "c-before",
+                    "name": "@meet-r",
+                    "type": {"mode": "canonical", "from_session_id": "sess-0"},
+                }
+            ],
+        )
+        got = BotTranscriptionService().resolve_conversation_id(
+            "org-1", "sess-1", "linto-x", session_name="@meet-r"
+        )
+        assert got is None
+
 
 class TestConversationAudio:
     """The audio Studio kept for a live run (GET/HEAD .../media)."""
@@ -1289,9 +1374,10 @@ class TestStart:
     )
     def test_a_run_beside_a_recording_only_shows_captions(self, run_settings, status):
         # The recording owns the meeting's memory: whatever the panel asked,
-        # the run keeps nothing (no audio in Studio, no summaries, no video).
+        # the run only keeps its captions (no audio in Studio, no summaries,
+        # no video), delivered beside the recording.
         room, owner = _owner_room()
-        RecordingFactory(room=room, status=status)
+        recording = RecordingFactory(room=room, status=status)
         _mock_studio_start()
         with mock.patch.object(BotTranscriptionService, "_start_recording") as rec:
             result = BotTranscriptionService().start(
@@ -1313,6 +1399,7 @@ class TestStart:
         assert result["captions_only"] is True
         linto = room.configuration["linto"]
         assert linto["captions_only"] is True
+        assert linto["beside_recording_id"] == str(recording.id)
         for add_on in ("summary", "share_summary", "catchup", "record", "keep_audio"):
             assert linto[add_on] is False, add_on
         # No late-joiner summary: its availability is never checked.
@@ -1747,7 +1834,14 @@ class TestStop:
         assert len(responses.calls) == 2
 
     @staticmethod
-    def _running_captions(room, starter_id):
+    def _running_captions(room, starter_id, **recording):
+        """A captions-only run beside a recording, transcribed unless
+        ``recording`` says otherwise; return the recording."""
+        recording = RecordingFactory(
+            room=room,
+            status=models.RecordingStatusChoices.STOPPED,
+            **(recording or {"mode": models.RecordingModeChoices.TRANSCRIPT}),
+        )
         room.configuration = {
             "linto": {
                 "user_id": starter_id,
@@ -1756,96 +1850,179 @@ class TestStop:
                 "bot_id": "bot-1",
                 "summary": False,
                 "captions_only": True,
+                "beside_recording_id": str(recording.id),
+                "started_at": "2099-01-01T00:00:00+00:00",
             }
         }
         room.save()
-
-    @staticmethod
-    def _stored_conversations(found):
-        """GET conversations answering ``found(name)`` for the looked-up name."""
-
-        def _answer(request):
-            name = request.params.get("name")
-            return 200, {}, json.dumps(found(name))
-
-        responses.add_callback(
-            responses.GET,
-            f"{STUDIO}/api/organizations/{ORG}/conversations",
-            callback=_answer,
-        )
+        return recording
 
     @responses.activate
-    def test_a_captions_only_run_leaves_no_trace(self, run_settings):
+    def test_a_captions_only_run_is_delivered_beside_the_recording(self, run_settings):
+        """Studio keeps the captions and their translations; the delivery puts
+        them in the recording's folder, without summary."""
         room = RoomFactory()
         starter = UserFactory()
-        self._running_captions(room, str(starter.id))
+        recording = self._running_captions(room, str(starter.id))
         responses.delete(f"{BOTS_URL}/bot-1", json={})
-        clear = responses.put(
-            f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1/clear", json={}
-        )
         del_session = responses.delete(
             f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={}
         )
-        # A caption committed after the clear: Studio stored it anyway.
-        self._stored_conversations(
-            lambda name: [
-                {"_id": "conv-1", "name": name},
-                {"_id": "conv-other", "name": f"{name}-other"},
-            ]
-        )
-        del_conv = responses.delete(f"{STUDIO}/api/conversations/conv-1", json={})
 
         assert BotTranscriptionService().stop(room, user=starter) == {
             "status": "stopped",
             "captions_only": True,
         }
 
-        methods = [(c.request.method, c.request.url) for c in responses.calls]
-        # The captions are cleared before the session is stopped.
-        assert methods.index(("PUT", clear.calls[0].request.url)) < methods.index(
-            ("DELETE", del_session.calls[0].request.url)
+        # Nothing cleared nor deleted: the session is stopped under its name.
+        assert not _calls(
+            "PUT", f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1/clear"
         )
-        assert del_conv.call_count == 1
-        assert not _calls("DELETE", f"{STUDIO}/api/conversations/conv-other")
-        room.refresh_from_db()
-        assert "linto" not in room.configuration
-        assert "linto_summary" not in room.configuration
-        self.banner.assert_called_once_with(room, False)
-        self.enqueue.assert_not_called()
-
-    @responses.activate
-    def test_a_captions_only_run_with_nothing_stored(self, run_settings):
-        room = RoomFactory()
-        starter = UserFactory()
-        self._running_captions(room, str(starter.id))
-        responses.delete(f"{BOTS_URL}/bot-1", json={})
-        responses.put(
-            f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1/clear", json={}
-        )
-        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
-        self._stored_conversations(lambda name: [])
-        result = BotTranscriptionService().stop(room, user=starter)
-        assert result == {"status": "stopped", "captions_only": True}
         assert not _calls("DELETE", f"{STUDIO}/api/conversations/")
-        self.enqueue.assert_not_called()
+        room.refresh_from_db()
+        payload = room.configuration["linto_summary"]
+        assert (
+            f"name={payload['conversation_name']}" in del_session.calls[0].request.url
+        )
+        assert payload["artifacts_only"] is True
+        assert payload["beside_recording_id"] == str(recording.id)
+        assert payload["summary"] is False
+        assert payload["share_summary"] is False
+        assert payload["starter_user_id"] == str(starter.id)
+        assert "linto" not in room.configuration
+        self.banner.assert_called_once_with(room, False)
+        self.enqueue.assert_called_once_with(room)
 
     @responses.activate
-    def test_a_captions_only_run_without_speech_looks_nothing_up(self, run_settings):
-        """Studio says it stored nothing: no lookup of a stored conversation."""
+    def test_captions_beside_a_video_alone_are_the_meetings_transcript(
+        self, run_settings
+    ):
+        """A video recording without transcription: the captions are the
+        meeting's only transcript, delivered as a run of its own."""
+        room = RoomFactory()
+        starter = UserFactory()
+        self._running_captions(
+            room, str(starter.id), mode=models.RecordingModeChoices.SCREEN_RECORDING
+        )
+        responses.delete(f"{BOTS_URL}/bot-1", json={})
+        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
+        result = BotTranscriptionService().stop(room, user=starter)
+        assert result["status"] == "stopped"
+        assert "captions_only" not in result
+        room.refresh_from_db()
+        payload = room.configuration["linto_summary"]
+        assert "artifacts_only" not in payload
+        assert payload["summary"] is False
+        self.enqueue.assert_called_once_with(room)
+
+    @responses.activate
+    def test_a_captions_only_run_without_speech_delivers_nothing(self, run_settings):
+        """Studio says it stored nothing: no delivery."""
         room = RoomFactory()
         starter = UserFactory()
         self._running_captions(room, str(starter.id))
         responses.delete(f"{BOTS_URL}/bot-1", json={})
-        responses.put(
-            f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1/clear", json={}
-        )
         responses.delete(
             f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json=NO_SPEECH_STOP
         )
         result = BotTranscriptionService().stop(room, user=starter)
         assert result == {"status": "stopped", "captions_only": True}
-        assert not _calls("GET", f"{STUDIO}/api/organizations/{ORG}/conversations")
+        room.refresh_from_db()
+        assert "linto_summary" not in room.configuration
         self.enqueue.assert_not_called()
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"mode": models.RecordingModeChoices.TRANSCRIPT},
+            {
+                "mode": models.RecordingModeChoices.SCREEN_RECORDING,
+                "options": {"transcribe": True},
+            },
+        ],
+    )
+    def test_a_recording_transcribed_after_the_meeting_makes_the_summary(
+        self, run_settings, options
+    ):
+        """A recording started during a run of its own: the run only adds its
+        artifacts beside it, the recording summarizes."""
+        room = RoomFactory()
+        starter = UserFactory()
+        self._running(room, str(starter.id))
+        room.configuration["linto"]["started_at"] = "2020-01-01T00:00:00+00:00"
+        room.save()
+        recording = RecordingFactory(
+            room=room, status=models.RecordingStatusChoices.STOPPED, **options
+        )
+        responses.delete(f"{BOTS_URL}/bot-1", json={})
+        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
+        assert BotTranscriptionService().stop(room, user=starter) == {
+            "status": "stopped",
+            "captions_only": True,
+        }
+        room.refresh_from_db()
+        payload = room.configuration["linto_summary"]
+        assert payload["artifacts_only"] is True
+        assert payload["beside_recording_id"] == str(recording.id)
+        assert payload["summary"] is False
+        self.enqueue.assert_called_once_with(room)
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "status",
+        [
+            models.RecordingStatusChoices.FAILED_TO_START,
+            models.RecordingStatusChoices.ABORTED,
+        ],
+    )
+    def test_a_recording_that_never_ran_leaves_the_summary_to_the_run(
+        self, run_settings, status
+    ):
+        room = RoomFactory()
+        starter = UserFactory()
+        self._running(room, str(starter.id))
+        room.configuration["linto"]["started_at"] = "2020-01-01T00:00:00+00:00"
+        room.save()
+        RecordingFactory(room=room, status=status)
+        responses.delete(f"{BOTS_URL}/bot-1", json={})
+        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
+        assert BotTranscriptionService().stop(room, user=starter)["summary"] is True
+        room.refresh_from_db()
+        assert "artifacts_only" not in room.configuration["linto_summary"]
+
+    @responses.activate
+    def test_a_video_without_transcription_leaves_the_summary_to_the_run(
+        self, run_settings
+    ):
+        """The run's own video egress (record add-on) is not transcribed."""
+        room = RoomFactory()
+        starter = UserFactory()
+        self._running(room, str(starter.id))
+        room.configuration["linto"]["started_at"] = "2020-01-01T00:00:00+00:00"
+        room.save()
+        RecordingFactory(
+            room=room,
+            mode=models.RecordingModeChoices.SCREEN_RECORDING,
+            status=models.RecordingStatusChoices.ACTIVE,
+        )
+        responses.delete(f"{BOTS_URL}/bot-1", json={})
+        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
+        assert BotTranscriptionService().stop(room, user=starter)["summary"] is True
+        room.refresh_from_db()
+        assert "artifacts_only" not in room.configuration["linto_summary"]
+
+    @responses.activate
+    def test_a_recording_over_before_the_run_leaves_it_the_summary(self, run_settings):
+        room = RoomFactory()
+        starter = UserFactory()
+        self._running(room, str(starter.id))
+        room.configuration["linto"]["started_at"] = "2099-01-01T00:00:00+00:00"
+        room.save()
+        RecordingFactory(room=room, status=models.RecordingStatusChoices.SAVED)
+        responses.delete(f"{BOTS_URL}/bot-1", json={})
+        responses.delete(f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", json={})
+        assert BotTranscriptionService().stop(room, user=starter)["summary"] is True
 
     @responses.activate
     def test_a_studio_failure_still_closes_a_captions_only_run(self, run_settings):
@@ -1853,16 +2030,8 @@ class TestStop:
         starter = UserFactory()
         self._running_captions(room, str(starter.id))
         responses.delete(f"{BOTS_URL}/bot-1", status=500, body="boom")
-        responses.put(
-            f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1/clear",
-            status=400,
-            body="terminated",
-        )
         responses.delete(
             f"{STUDIO}/api/organizations/{ORG}/sessions/sess-1", status=502, body="x"
-        )
-        responses.get(
-            f"{STUDIO}/api/organizations/{ORG}/conversations", status=500, body="x"
         )
         assert BotTranscriptionService().stop(room, user=starter) == {
             "status": "stopped",
@@ -1870,7 +2039,8 @@ class TestStop:
         }
         room.refresh_from_db()
         assert "linto" not in room.configuration
-        self.enqueue.assert_not_called()
+        # Like a run of its own: the delivery looks the conversation up.
+        self.enqueue.assert_called_once_with(room)
 
     def test_a_stranger_may_not_stop(self, run_settings):
         room = RoomFactory()

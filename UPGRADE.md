@@ -16,6 +16,71 @@ the following command inside your docker container:
 
 ## [Unreleased]
 
+### LinTO fork: the summary document follows the summary's service
+
+The document attached to a summary (email, Twake Drive) is exported with the
+template of the service the user picked: a technical note comes out in the
+"Note technique" template, a meeting report in the "Compte rendu" one. Until
+now Meet took the organization's default template ("Rapport LinTO") for every
+service.
+
+- `LINTO_PUBLICATION_TEMPLATE_ID` now forces one template for every service.
+  Leave it unset to get the template of each service.
+- Studio must give each summary service a default template (LLM Gateway,
+  `default_template_id`); a service without one falls back to the gateway's
+  default template.
+
+Changes to make in `lasuite-meet-deploy`:
+
+- meet.linagora.com (`configs/meet/meet/prd/values.yaml`): nothing, the
+  variable is not set there.
+- dev-meet (`configs/meet/meet/stg/values.yaml`): remove
+  `LINTO_PUBLICATION_TEMPLATE_ID` if it is set.
+
+### LinTO fork: every live artifact goes to Twake Drive, one summary per meeting
+
+The live run's captions and their translations are no longer lost:
+
+- A live run alone makes the summary from its captions, as before, and now also
+  puts one note per translation next to the transcript in Twake Drive
+  (`{date} - Transcript (en)`).
+- A run beside a recording transcribed after the meeting (the captions shown
+  during a recording, or a run during which such a recording started) no
+  longer deletes its Studio conversation. Its captions, their translations and
+  a shortcut to it go to the recording's Twake Drive folder (`Live
+  transcript`), shared with the recipient in Studio. The recording alone makes
+  the summary and sends the email.
+- Beside a video recording without transcription, the captions are the
+  meeting's only transcript: they are delivered like a run of its own
+  (transcript, translations, email), without summary since the captions panel
+  offers none.
+
+The Studio conversation of such a run is now kept like any other, instead of
+being deleted at the stop.
+
+Changes to make in `lasuite-meet-deploy`: none.
+
+### LinTO fork: a live run always ends with its room
+
+A live run ends when its LiveKit room closes (20 s after the last participant
+left), through the `room_finished` webhook. A webhook Meet missed (Meet
+unreachable at that moment) left the run open: no Studio conversation, no
+summary, no delivery. A reconciliation pass now closes every run whose room is
+gone, as the webhook would have.
+
+- Celery Beat runs it every `LINTO_LIVE_RECONCILE_INTERVAL_S` (60 s) when
+  `LINTO_STUDIO_BASE_URL` is set; Beat must run, as for the catch-up.
+- Beat on the solo worker can wait behind a deferred transcription for up to
+  an hour: schedule `python manage.py linto_live_reconcile` as a CronJob every
+  few minutes too, like `linto_catchup_reconcile`.
+- LiveKit out of reach: the pass closes nothing and waits for the next one.
+- Its first pass also closes a run left over from a room that ended unheard
+  before the upgrade, and delivers it late. None is expected: no Visio session
+  was left open in Studio on 2026-12-17.
+
+Changes to make in `lasuite-meet-deploy`: add the `linto_live_reconcile`
+CronJob next to `linto_catchup_reconcile`.
+
 ### LinTO fork: the identity exchange names the Studio root organization
 
 Studio now scopes the identity bridge to one root organization, so that the

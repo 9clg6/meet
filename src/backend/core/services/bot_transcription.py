@@ -18,6 +18,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 
 import requests
 
@@ -90,10 +91,11 @@ ROOM_METADATA_CATCHUP_KEY = "linto_transcription_catchup"
 # a LiveKit recording, since the audio ends up in Twake Drive; "0" = text only.
 ROOM_METADATA_KEEP_AUDIO_KEY = "linto_transcription_keep_audio"
 # "1" when the run only shows captions: it started while the meeting was being
-# recorded, the recording owns the meeting's memory, so the run keeps nothing
-# (no summary, no audio, no delivery, no Studio conversation) and every
-# participant sees a neutral "live captions" pill instead of the red one;
-# "0" = a run of its own.
+# recorded, the recording owns the meeting's memory (summary, audio, email), so
+# the run only adds its captions and their translations to the recording's
+# Twake Drive folder (as does a run of its own during which a recording
+# transcribed after the meeting started), and every participant sees a neutral
+# "live captions" pill instead of the red one; "0" = a run of its own.
 ROOM_METADATA_CAPTIONS_ONLY_KEY = "linto_transcription_captions_only"
 
 # A Meet room drives ONE session channel, always at index 0 — the index (not
@@ -321,21 +323,64 @@ class BotTranscriptionService:
         return {"Authorization": f"Bearer {self._token}"}
 
     # ── resolution ───────────────────────────────────────────────────────
-    def resolve_conversation_id(self, org_id, session_id, name):
+    def resolve_conversation_id(self, org_id, session_id, name, session_name=None):
         """Find the Studio conversation finalized for a stopped quick session.
 
         After :meth:`stop` DELETEs the session with a unique ``&name=``,
         Studio's ``storeSessionFromStop`` stores a conversation under that
         name. We look it up by name and confirm it via
         ``type.from_session_id == session_id`` (falling back to the exact name).
-        Returns the conversation id, or ``None`` if not found yet / on error
-        (the caller retries with a short margin).
+        A session the meeting's end closed before (the bot leaves an empty
+        meeting, the Scheduler ends the session) is stored under its own name,
+        ``session_name``: found there by its session id only, that name being
+        the room's for every run. Translations are never the answer. Returns
+        the conversation id, or ``None`` if not found yet / on error (the
+        caller retries with a short margin).
         """
-        headers = self._headers()
+        items = self._conversations_named(org_id, name)
+        if items is None:
+            return None
+        # Prefer an exact session match; fall back to an exact-name match.
+        for item in items:
+            if self._from_session(item, session_id):
+                return item.get("_id") or item.get("id")
+        for item in items:
+            if item.get("name") == name and not self._is_translation(item):
+                return item.get("_id") or item.get("id")
+        if not session_name:
+            return None
+        for item in self._conversations_named(org_id, session_name) or []:
+            if self._from_session(item, session_id):
+                logger.info(
+                    "LinTO: session %s was ended without Meet, stored as %s",
+                    session_id,
+                    item.get("name"),
+                )
+                return item.get("_id") or item.get("id")
+        return None
+
+    @staticmethod
+    def _is_translation(item):
+        conv_type = item.get("type")
+        return isinstance(conv_type, dict) and conv_type.get("mode") == "translation"
+
+    def _from_session(self, item, session_id):
+        """Whether ``item`` is the conversation (not a translation) stored from
+        ``session_id``."""
+        conv_type = item.get("type")
+        return (
+            isinstance(conv_type, dict)
+            and conv_type.get("from_session_id") == session_id
+            and not self._is_translation(item)
+        )
+
+    def _conversations_named(self, org_id, name):
+        """The organization's conversations whose name contains ``name``, or
+        None on error."""
         try:
             r = requests.get(
                 f"{self.studio_base}/api/organizations/{org_id}/conversations",
-                headers=headers,
+                headers=self._headers(),
                 params={"name": name},
                 timeout=DEFAULT_TIMEOUT,
             )
@@ -353,23 +398,11 @@ class BotTranscriptionService:
             data = r.json()
         except ValueError:
             return None
-        items = (
+        return (
             data
             if isinstance(data, list)
             else (data.get("conversations") or data.get("list") or [])
         )
-        # Prefer an exact session match; fall back to an exact-name match.
-        for item in items:
-            conv_type = item.get("type") or {}
-            if (
-                isinstance(conv_type, dict)
-                and conv_type.get("from_session_id") == session_id
-            ):
-                return item.get("_id") or item.get("id")
-        for item in items:
-            if item.get("name") == name:
-                return item.get("_id") or item.get("id")
-        return None
 
     # ── conversation audio ───────────────────────────────────────────────
     def _conversation_media(self, method, conversation_id, timeout):
@@ -746,7 +779,10 @@ class BotTranscriptionService:
         # While the meeting is recorded, the recording is its memory: the run
         # only shows captions. The panel asks for it when it shows the
         # captions form; the recording decides it whatever the panel says.
-        captions_only = data.get("captions_only") is True or self._is_recorded(room)
+        beside_recording_id = self._recording_beside(room)
+        captions_only = (
+            data.get("captions_only") is True or beside_recording_id is not None
+        )
         keep_audio = bool(settings.LINTO_LIVE_KEEP_AUDIO) and not captions_only
         headers, organization_id = self._acting_as(user)
         profile_id = self._pick_profile(self._list_profiles(headers, organization_id))
@@ -816,6 +852,7 @@ class BotTranscriptionService:
                     **{key: data[key] for key in choices if key in data},
                     "keep_audio": keep_audio,
                     "captions_only": captions_only,
+                    "beside_recording_id": beside_recording_id,
                     "session_id": str(session_id),
                     "channel_id": channel_id,
                     "org_id": organization_id,
@@ -831,16 +868,23 @@ class BotTranscriptionService:
         return run
 
     @staticmethod
-    def _is_recorded(room):
-        """Whether a recording (deferred transcription or video) runs in the
-        room: one started, or one about to start."""
-        return models.Recording.objects.filter(
-            room=room,
-            status__in=[
-                models.RecordingStatusChoices.INITIATED,
-                models.RecordingStatusChoices.ACTIVE,
-            ],
-        ).exists()
+    def _recording_beside(room):
+        """The id of the recording (deferred transcription or video) running in
+        the room, one started or about to start, the latest if several; else
+        None."""
+        recording_id = (
+            models.Recording.objects.filter(
+                room=room,
+                status__in=[
+                    models.RecordingStatusChoices.INITIATED,
+                    models.RecordingStatusChoices.ACTIVE,
+                ],
+            )
+            .order_by("-created_at")
+            .values_list("id", flat=True)
+            .first()
+        )
+        return str(recording_id) if recording_id else None
 
     @staticmethod
     def _catchup_path(organization_id, session_id):
@@ -944,14 +988,12 @@ class BotTranscriptionService:
             raise CatchUpUnavailable(reason)
         return r
 
-    def _stop_studio_run(  # noqa: PLR0913
-        self, headers, organization_id, session_id, bot_id, *, name=None, discard=False
+    def _stop_studio_run(
+        self, headers, organization_id, session_id, bot_id, *, name=None
     ):
         """Stop the bot and the session. Studio stores a stopped session as a
-        conversation; with ``discard`` the run leaves none: its captions are
-        cleared first, and a conversation stored anyway (a caption committed
-        in between) is deleted. True when Studio says no speech was
-        transcribed, so no conversation was stored."""
+        conversation, its translations as children. True when Studio says no
+        speech was transcribed, so no conversation was stored."""
         if not organization_id:
             return False
         if bot_id:
@@ -963,11 +1005,6 @@ class BotTranscriptionService:
         if not session_id:
             return False
         session_path = f"/api/organizations/{organization_id}/sessions/{session_id}"
-        if discard:
-            try:
-                self._studio("PUT", f"{session_path}/clear", headers, "session clear")
-            except BotTranscriptionException as exc:
-                logger.warning("LinTO: the captions could not be cleared: %s", exc)
         params = {"force": "true"}
         if name:
             params["name"] = name
@@ -979,39 +1016,7 @@ class BotTranscriptionService:
             params=params,
         )
         error = stopped.get("error") if isinstance(stopped, dict) else None
-        no_speech = isinstance(error, dict) and error.get("code") == NO_SPEECH
-        if discard and name and not no_speech:
-            self._delete_stored_conversation(headers, organization_id, name)
-        return no_speech
-
-    def _delete_stored_conversation(self, headers, organization_id, name):
-        """Delete the conversation Studio stored under ``name``, if any (with its
-        translations: Studio deletes a conversation's children with it)."""
-        try:
-            found = self._studio(
-                "GET",
-                f"/api/organizations/{organization_id}/conversations",
-                headers,
-                "conversation lookup",
-                params={"name": name},
-            )
-        except BotTranscriptionException as exc:
-            logger.warning("LinTO: the stored captions could not be looked up: %s", exc)
-            return
-        items = (
-            found
-            if isinstance(found, list)
-            else (found.get("conversations") or found.get("list") or [])
-        )
-        for item in items:
-            conversation_id = item.get("_id") or item.get("id")
-            if item.get("name") != name or not conversation_id:
-                continue
-            self._studio_delete(
-                f"/api/conversations/{conversation_id}",
-                headers,
-                "conversation delete",
-            )
+        return isinstance(error, dict) and error.get("code") == NO_SPEECH
 
     def stop(self, room, user=None, enforce_permission=True):
         """Stop the room's live run: bot, Studio session, room-wide state."""
@@ -1039,10 +1044,18 @@ class BotTranscriptionService:
                     linto.get("session_id"),
                     linto.get("bot_id"),
                     name=conversation_name,
-                    discard=captions_only,
                 )
-            if captions_only:
-                return self._close_captions_run(room)
+            # A recording transcribed after the meeting makes the summary: the
+            # run, captions-only or of its own, then only adds its artifacts.
+            # Without one, the run's transcript is the meeting's only one.
+            beside_recording_id = self._transcribed_recording(room, linto)
+            if beside_recording_id:
+                return self._close_beside_recording(
+                    room,
+                    {**linto, "beside_recording_id": beside_recording_id},
+                    conversation_name,
+                    no_speech,
+                )
             result = self._close_run(room, linto, conversation_name, no_speech)
             result["recipient_is_you"] = self._is_recipient(room, linto, user)
             return result
@@ -1072,11 +1085,76 @@ class BotTranscriptionService:
                 "only the starter or a room admin/owner can stop the transcription"
             )
 
-    def _close_captions_run(self, room):
-        """Close a captions-only run: nothing to deliver."""
+    @staticmethod
+    def _transcribed_recording(room, linto):
+        """The id of the latest recording transcribed after the meeting that
+        ran beside the run (the one running when it started, one still running,
+        or one started since), else None. The run's own video egress is never
+        transcribed."""
+        recordings = models.Recording.objects.filter(room=room).exclude(
+            status__in=[
+                models.RecordingStatusChoices.ABORTED,
+                models.RecordingStatusChoices.FAILED_TO_START,
+            ]
+        )
+        running = Q(
+            status__in=[
+                models.RecordingStatusChoices.INITIATED,
+                models.RecordingStatusChoices.ACTIVE,
+            ]
+        )
+        beside = linto.get("beside_recording_id")
+        if beside:
+            running |= Q(id=beside)
+        started_at = linto.get("started_at")
+        if started_at:
+            running |= Q(created_at__gte=started_at)
+        recordings = recordings.filter(running)
+        for recording in recordings.order_by("-created_at"):
+            if recording.is_transcribed:
+                return str(recording.id)
+        return None
+
+    def _close_beside_recording(self, room, linto, conversation_name, no_speech=False):
+        """Close a run that ran beside a recording transcribed after the
+        meeting: the recording makes the summary, the email and owns the audio;
+        the run's captions and translations go to the recording's Twake Drive
+        folder."""
         self._set_banner(room, False)
-        self._write_configuration(room, {}, drop=("linto",))
-        logger.info("LinTO captions-only run stopped for room %s", room.id)
+        if linto.get("recording_id"):
+            self._stop_recording(linto["recording_id"])
+        org_id = linto.get("org_id")
+        session_id = linto.get("session_id")
+        payload = None
+        if no_speech:
+            logger.info("LinTO run of room %s stopped without speech", room.id)
+        elif org_id and session_id:
+            payload = {
+                "org_id": org_id,
+                "session_id": session_id,
+                "conversation_name": conversation_name,
+                "starter_user_id": linto.get("user_id"),
+                "artifacts_only": True,
+                "beside_recording_id": linto.get("beside_recording_id"),
+                "summary": False,
+                "share_summary": False,
+                "attendees": [],
+                "steps": {},
+                "attempts": 0,
+            }
+        self._write_configuration(
+            room,
+            {} if payload is None else {"linto_summary": payload},
+            drop=("linto",),
+        )
+        if payload is not None:
+            self._enqueue_summary(room)
+        logger.info(
+            "LinTO run stopped for room %s beside recording %s",
+            room.id,
+            linto.get("beside_recording_id"),
+        )
+        # The recording sends the email: the panel announces nothing.
         return {"status": "stopped", "captions_only": True}
 
     def _close_run(self, room, linto, conversation_name, no_speech=False):
@@ -1135,9 +1213,10 @@ class BotTranscriptionService:
         service route, ``share_summary`` default False = the summary also goes
         to the signed-in participants, ``record`` default False,
         ``keep_audio`` the channel's ``keepAudio``, ``captions_only`` default
-        False = a run beside a recording, which turns every add-on off and
-        keeps nothing). A late joiner always gets the "before you arrived"
-        summary (``catchup``), but in a captions-only run. Re-checks the
+        False = a run beside a recording (``beside_recording_id``), which turns
+        every add-on off and only keeps its captions). A late joiner always
+        gets the "before you arrived" summary (``catchup``), but in a
+        captions-only run. Re-checks the
         transcript permission (defence in depth), drops both summaries without
         the ``summary`` capability, starts the optional video egress when allowed,
         persists ``room.configuration["linto"]`` and sets the banner. Returns the
@@ -1159,8 +1238,8 @@ class BotTranscriptionService:
         keep_audio = bool(
             settings.LINTO_LIVE_KEEP_AUDIO or data.get("keep_audio") is True
         )
-        # A captions-only run keeps nothing: the recording running alongside
-        # owns the summary, the audio and the video.
+        # A captions-only run only keeps its captions: the recording running
+        # alongside owns the summary, the audio and the video.
         captions_only = data.get("captions_only") is True
         if captions_only:
             summary = catchup = record = keep_audio = False
@@ -1210,6 +1289,10 @@ class BotTranscriptionService:
             "keep_audio": keep_audio,
             # Advertised in the room metadata: the run only shows captions.
             "captions_only": captions_only,
+            # Where a captions-only run's captions go: the recording's folder.
+            "beside_recording_id": (
+                data.get("beside_recording_id") if captions_only else None
+            ),
             "org_id": data.get("org_id"),
             "session_id": data.get("session_id"),
             "channel_id": data.get("channel_id"),
@@ -1217,6 +1300,8 @@ class BotTranscriptionService:
             "user_id": (
                 str(user.id) if (user is not None and user.is_authenticated) else None
             ),
+            # Which recordings ran beside the run: see _transcribed_recording.
+            "started_at": datetime.now(timezone.utc).isoformat(),
         }
         if share_summary:
             linto["attendees"] = present_users(room)
@@ -1257,6 +1342,31 @@ class BotTranscriptionService:
         if not (room.configuration or {}).get("linto"):
             return
         self.stop(room, enforce_permission=False)
+
+    def close_ended_runs(self):
+        """Close the runs whose LiveKit room is gone: Meet missed the room's
+        end (``room_finished``), say it was down when the room closed. Return
+        the ids of the rooms closed. Raises ``RoomManagementException`` when
+        LiveKit cannot be asked: then nothing is closed."""
+        rooms = list(models.Room.objects.filter(configuration__has_key="linto"))
+        if not rooms:
+            return []
+        open_rooms = RoomManagement.list_room_names()
+        closed = []
+        for room in rooms:
+            if str(room.id) in open_rooms:
+                continue
+            logger.warning(
+                "LinTO: room %s ended without Meet hearing it, closing its run",
+                room.id,
+            )
+            try:
+                self.teardown(room)
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.exception("LinTO: the run of room %s could not close", room.id)
+                continue
+            closed.append(str(room.id))
+        return closed
 
     def _enqueue_summary(self, room):
         try:
