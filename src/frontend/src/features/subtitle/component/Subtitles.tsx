@@ -27,25 +27,8 @@ import { parseLintoSegmentId } from '@/features/transcription-bot/store/transcri
 import { UNATTRIBUTED_SPEAKER } from '@/features/transcription-bot/hooks/useLintoTranscriptFeed'
 import { useLintoStatus } from '@/features/transcription-bot/hooks/useLintoStatus'
 import { useLintoDisplayLanguages } from '@/features/transcription-bot/hooks/useLintoDisplayLanguages'
-import {
-  baseCode,
-  ORIGINAL,
-} from '@/features/transcription-bot/utils/languageLabel'
-
-// Pick a segment's text in the chosen display language (translation when present
-// for that base code), else the original.
-const textFor = (
-  segment: { text: string; translations?: Record<string, string> },
-  displayLanguage: string
-): string => {
-  if (displayLanguage === ORIGINAL || !segment.translations) return segment.text
-  const direct = segment.translations[displayLanguage]
-  if (direct != null) return direct
-  const hit = Object.entries(segment.translations).find(
-    ([k]) => baseCode(k) === displayLanguage
-  )
-  return hit?.[1] ?? segment.text
-}
+import { ORIGINAL } from '@/features/transcription-bot/utils/languageLabel'
+import { lineTextIn } from '@/features/transcription-bot/utils/lineText'
 
 const FONT_SIZE_CONFIG: Record<
   CaptionTextSize,
@@ -104,9 +87,10 @@ export interface TranscriptionSegmentWithSpeaker extends TranscriptionSegment {
 export interface TranscriptionRow {
   id: string
   speaker: TranscriptionSpeaker
-  // One row = one caption/utterance (finals are never concatenated). The speaker
-  // header is shown only when it changes from the previous row.
-  segment: TranscriptionSegmentWithSpeaker
+  // One row = one caption/utterance (finals are never concatenated), in the
+  // display language. The speaker header is shown only when it changes from
+  // the previous row on screen.
+  text: string
   showSpeaker: boolean
 }
 
@@ -230,13 +214,7 @@ const useTranscriptionState = () => {
   }
 }
 
-const Transcription = ({
-  row,
-  displayLanguage,
-}: {
-  row: TranscriptionRow
-  displayLanguage: string
-}) => {
+const Transcription = ({ row }: { row: TranscriptionRow }) => {
   const { captionTextSize, captionFontColor, captionBackgroundColor } =
     useSnapshot(accessibilityStore)
   const { fontSize, lineHeight } = CAPTION_FONT_SIZES[captionTextSize]
@@ -246,10 +224,6 @@ const Transcription = ({
 
   // One row = one utterance (never concatenated). The avatar + name are shown
   // only when the speaker changes; a continuation line aligns under the name.
-  const displayText = textFor(row.segment, displayLanguage).trim()
-
-  if (!displayText) return null
-
   return (
     <div
       className={css({
@@ -296,7 +270,7 @@ const Transcription = ({
             })}
             style={{ fontSize, lineHeight, backgroundColor }}
           >
-            {displayText}
+            {row.text}
           </p>
         </div>
       </div>
@@ -329,9 +303,8 @@ export const Subtitles = () => {
   const { areSubtitlesOpen } = useSubtitles()
   const room = useRoomContext()
   // Shared with the LinTO panel and the CC language menu: switching the
-  // "displayed language" there also switches the overlay (translation shown
-  // when available, else the original). A language no longer offered falls
-  // back to the original.
+  // "displayed language" there also switches the overlay. A language no longer
+  // offered falls back to the original.
   const { effective: displayLanguage } = useLintoDisplayLanguages()
 
   const {
@@ -359,19 +332,28 @@ export const Subtitles = () => {
     wasLintoActiveRef.current = isLintoActive
   }, [isLintoActive, clearLintoSegments])
 
-  const transcriptionRows = useMemo(
-    () =>
-      transcriptionSegments.map((segment, index) => ({
+  // A LinTO line shows in the display language only: while its translation
+  // is on its way it stays off screen rather than showing the spoken text (see
+  // lineTextIn). Lines of the native agent carry no translation: as said.
+  const transcriptionRows = useMemo(() => {
+    const rows: TranscriptionRow[] = []
+    for (const segment of transcriptionSegments) {
+      const shown = lineTextIn(
+        segment,
+        parseLintoSegmentId(segment.id) ? displayLanguage : ORIGINAL
+      )
+      if (!shown) continue
+      const previous = rows[rows.length - 1]
+      rows.push({
         id: segment.id,
         speaker: segment.speaker,
-        segment,
+        text: shown.text,
         showSpeaker:
-          index === 0 ||
-          transcriptionSegments[index - 1].speaker.identity !==
-            segment.speaker.identity,
-      })),
-    [transcriptionSegments]
-  )
+          !previous || previous.speaker.identity !== segment.speaker.identity,
+      })
+    }
+    return rows
+  }, [transcriptionSegments, displayLanguage])
 
   // Follow the newest line. The list is `column-reverse`, so the newest line
   // sits at scrollTop 0 and reading back makes scrollTop negative. While the
@@ -413,11 +395,7 @@ export const Subtitles = () => {
           .slice()
           .reverse()
           .map((row) => (
-            <Transcription
-              key={row.id}
-              row={row}
-              displayLanguage={displayLanguage}
-            />
+            <Transcription key={row.id} row={row} />
           ))}
       </div>
     </SubtitlesWrapper>

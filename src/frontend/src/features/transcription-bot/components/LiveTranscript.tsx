@@ -14,20 +14,9 @@ import { useSnapshot } from 'valtio'
 import { transcriptStore } from '../store/transcriptStore'
 import { lintoStore } from '../store/lintoStore'
 import { LintoCaption } from '../types/linto'
-import { baseCode, languageName, ORIGINAL } from '../utils/languageLabel'
+import { languageName, ORIGINAL } from '../utils/languageLabel'
+import { lineTextIn } from '../utils/lineText'
 import { useLintoDisplayLanguages } from '../hooks/useLintoDisplayLanguages'
-
-// Find the translation for a (base) language inside an entry, tolerant of region
-// tags on the stored keys.
-const translationFor = (
-  translations: Record<string, string> | undefined,
-  lang: string
-): string | undefined => {
-  if (!translations) return undefined
-  if (translations[lang] != null) return translations[lang]
-  const hit = Object.entries(translations).find(([k]) => baseCode(k) === lang)
-  return hit?.[1]
-}
 
 // Wall-clock HH:MM of when the utterance was received (≈ when it was said).
 const formatTime = (ms: number, locale: string): string => {
@@ -150,6 +139,18 @@ export const LiveTranscript = () => {
     [byId, order]
   )
 
+  // The entries that have something to show in the display language: a line
+  // whose translation is still on its way stays out of the journal rather
+  // than showing the spoken text (see lineTextIn).
+  const lines = useMemo(
+    () =>
+      entries.flatMap((entry) => {
+        const shown = lineTextIn(entry, effectiveDisplay)
+        return shown ? [{ entry, shown }] : []
+      }),
+    [entries, effectiveDisplay]
+  )
+
   // Catch-up: everything said BEFORE I joined is history, shown dimmed above a
   // "you joined at HH:MM" divider. The starter saw it all and gets neither.
   // The summary of that history shows in its own panel (CatchUpPanel).
@@ -157,10 +158,10 @@ export const LiveTranscript = () => {
   // when the whole journal is still history).
   const markerIndex = useMemo(() => {
     if (startedByMe || joinedAt === null) return -1
-    if (!entries.some((entry) => entry.catchup)) return -1
-    const firstLive = entries.findIndex((entry) => !entry.catchup)
-    return firstLive === -1 ? entries.length : firstLive
-  }, [entries, startedByMe, joinedAt])
+    if (!lines.some(({ entry }) => entry.catchup)) return -1
+    const firstLive = lines.findIndex(({ entry }) => !entry.catchup)
+    return firstLive === -1 ? lines.length : firstLive
+  }, [lines, startedByMe, joinedAt])
 
   const joinedMarker =
     markerIndex === -1 ? null : (
@@ -215,16 +216,16 @@ export const LiveTranscript = () => {
     const previous = seenIdsRef.current
     const current = new Set<string>()
     let added = 0
-    for (const entry of entries) {
+    for (const { entry } of lines) {
       current.add(entry.id)
       if (!previous.has(entry.id) && !entry.catchup) added += 1
     }
     seenIdsRef.current = current
     if (stickRef.current) scrollToBottom(false)
     else if (added > 0) setUnseen((n) => n + added)
-  }, [entries, effectiveDisplay, scrollToBottom])
+  }, [lines, scrollToBottom])
 
-  const hasEntries = entries.length > 0
+  const hasEntries = lines.length > 0
 
   // User gestures that scroll UP (wheel, touch, keyboard, scrollbar grab) mark
   // the next scroll events as the reader's own; only those may detach.
@@ -333,7 +334,7 @@ export const LiveTranscript = () => {
         </label>
       )}
 
-      {entries.length === 0 ? (
+      {!hasEntries ? (
         <Text variant="smNote">{t('live.empty')}</Text>
       ) : (
         <div
@@ -369,20 +370,11 @@ export const LiveTranscript = () => {
                 gap: '0.125rem',
               })}
             >
-              {entries.map((entry, index) => {
+              {lines.map(({ entry, shown }, index) => {
                 const showSpeaker =
-                  index === 0 || entries[index - 1].locutor !== entry.locutor
-                const showTranslated = effectiveDisplay !== ORIGINAL
-                const translated = translationFor(
-                  entry.translations,
-                  effectiveDisplay
-                )
-                // When the chosen language hasn't arrived for THIS line yet, fall
-                // back to the original so it never blanks out mid-stream.
-                const body = showTranslated
-                  ? (translated ?? entry.text)
-                  : entry.text
-                const isTranslated = showTranslated && translated != null
+                  index === 0 ||
+                  lines[index - 1].entry.locutor !== entry.locutor
+                const { text: body, translated: isTranslated } = shown
                 const time = formatTime(entry.receivedAt, i18n.language)
                 // The animation starts when the id enters the set, i.e. the
                 // instant the line became final; it never restarts afterwards.
@@ -457,7 +449,7 @@ export const LiveTranscript = () => {
                   </Fragment>
                 )
               })}
-              {markerIndex === entries.length && joinedMarker}
+              {markerIndex === lines.length && joinedMarker}
             </div>
           </div>
           {detached && unseen > 0 && (
