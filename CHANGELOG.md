@@ -63,6 +63,7 @@ and this project adheres to
 
 ### Fixed
 
+- 🐛(frontend) a live line shows in the picked caption language once translated, never in the spoken language meanwhile
 - 🐛(backend) the summary document uses the template of the summary's service, not the organization's default one
 - 🐛(backend) the live captions and their translations go to Twake Drive, beside the recording when there is one
 - 🐛(backend) a live run during a recording transcribed after the meeting leaves it the summary
