@@ -69,6 +69,12 @@ export default defineConfig(({ mode }) => {
             rename: { stripBase: 4 },
           },
           {
+            // <twake-bar>: the script and, next to it, the fonts it fetches
+            src: 'node_modules/@linagora/twake-standalone/dist/**/*',
+            dest: 'assets/twake-standalone',
+            rename: { stripBase: 4 },
+          },
+          {
             // Kept out of public/ so the instance title reaches the manifest,
             // the way index.html gets it through %VITE_APP_TITLE%.
             src: 'site.webmanifest',

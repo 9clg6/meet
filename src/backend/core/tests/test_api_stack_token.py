@@ -6,6 +6,7 @@ Twake stack (cozy-stack) access token.
 # pylint: disable=W0621
 
 import json
+from urllib.parse import parse_qsl
 
 from django.conf import settings
 from django.utils.crypto import get_random_string
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.django_db
 URL = "/api/v1.0/stack-token/"
 INSTANCE = "bob.twake.app"
 EXCHANGE_URL = f"https://{INSTANCE}/auth/token_exchange"
+RENEWAL_URL = f"https://{INSTANCE}/auth/access_token"
 SECRETS = ("refresh-secret", "client-id-secret", "client-secret-secret")
 
 
@@ -218,3 +220,176 @@ def test_stack_token_session_with_csrf_token():
 
     assert response.status_code == 200
     assert response.json()["platform_url"] == f"https://{INSTANCE}"
+
+
+def renewal(call):
+    """What a call to the stack sent as a token renewal."""
+    return dict(parse_qsl(call.request.body))
+
+
+def calls_to(url):
+    """The calls made to one URL of the stack."""
+    return [call for call in responses.calls if call.request.url == url]
+
+
+@responses.activate
+def test_stack_token_outlives_the_id_token():
+    """Once exchanged, the token is renewed with the stack client, not the id token."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(EXCHANGE_URL, json={"error": "expired id token"}, status=400)
+    responses.post(RENEWAL_URL, json={"access_token": "stack-renewed"}, status=200)
+    client = login()
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "access_token": "stack-renewed",
+        "platform_url": f"https://{INSTANCE}",
+    }
+    assert_no_leak(response)
+    assert len(calls_to(EXCHANGE_URL)) == 1
+    assert renewal(calls_to(RENEWAL_URL)[0]) == {
+        "grant_type": "refresh_token",
+        "refresh_token": SECRETS[0],
+        "client_id": SECRETS[1],
+        "client_secret": SECRETS[2],
+    }
+
+
+@responses.activate
+def test_stack_token_renewal_gives_a_new_refresh_token():
+    """A refresh token the stack replaces is the one sent next."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(
+        RENEWAL_URL,
+        json={"access_token": "stack-renewed", "refresh_token": "refresh-second"},
+        status=200,
+    )
+    client = login()
+    client.post(URL)
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 200
+    assert "refresh-second" not in response.content.decode()
+    assert renewal(calls_to(RENEWAL_URL)[1])["refresh_token"] == "refresh-second"
+
+
+@responses.activate
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_stack_token_client_ended_by_the_stack(status):
+    """A client the stack no longer knows is replaced with the id token."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(
+        EXCHANGE_URL,
+        json=stack_body(access_token="stack-second", client_id="second-client"),
+        status=200,
+    )
+    responses.post(RENEWAL_URL, json={"error": "invalid client"}, status=status)
+    client = login()
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 200
+    assert response.json()["access_token"] == "stack-second"
+    client.post(URL)
+    assert renewal(calls_to(RENEWAL_URL)[1])["client_id"] == "second-client"
+
+
+@responses.activate
+def test_stack_token_client_ended_and_id_token_expired():
+    """Neither the client nor the id token is accepted: the browser signs in again."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(EXCHANGE_URL, json={"error": "expired id token"}, status=400)
+    responses.post(RENEWAL_URL, json={"error": "invalid client"}, status=400)
+    client = login()
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 401
+    assert response.json() == {"error": "id_token_rejected"}
+    assert_no_leak(response)
+
+
+@responses.activate
+def test_stack_token_renewal_failure_keeps_the_client():
+    """A stack that fails to renew is a 502, and the client is tried again."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(RENEWAL_URL, json={"detail": "stack-internal-detail"}, status=503)
+    responses.post(RENEWAL_URL, json={"access_token": "stack-renewed"}, status=200)
+    client = login()
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "stack_exchange_failed"}
+    assert client.post(URL).json()["access_token"] == "stack-renewed"
+    assert len(calls_to(EXCHANGE_URL)) == 1
+
+
+@responses.activate
+def test_stack_token_new_sign_in_gets_its_own_client():
+    """After another sign-in, the client of the previous one is not used."""
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    client = login()
+    client.post(URL)
+    session = client.session
+    session["oidc_id_token"] = "the-next-id-token"
+    session.save()
+
+    response = client.post(URL)
+
+    assert response.status_code == 200
+    assert len(calls_to(RENEWAL_URL)) == 0
+    assert json.loads(calls_to(EXCHANGE_URL)[1].request.body) == {
+        "id_token": "the-next-id-token",
+        "exchange_type": "app",
+    }
+
+
+@responses.activate
+def test_stack_token_client_secrets_stay_with_their_instance():
+    """The client of an instance is never sent to the next instance of the user."""
+    other = "eve.twake.app"
+    responses.post(EXCHANGE_URL, json=stack_body(), status=200)
+    responses.post(
+        f"https://{other}/auth/token_exchange",
+        json={"access_token": "other-access"},
+        status=200,
+    )
+    client = login()
+    client.post(URL)
+    User.objects.update(twake_instance=other)
+
+    response = client.post(URL)
+
+    assert response.json() == {
+        "access_token": "other-access",
+        "platform_url": f"https://{other}",
+    }
+    sent_to_other = [
+        str(call.request.body) for call in responses.calls if other in call.request.url
+    ]
+    assert len(sent_to_other) == 1
+    for secret in SECRETS:
+        assert secret not in sent_to_other[0]
+
+
+@responses.activate
+def test_stack_token_stack_without_client():
+    """A stack that only gives an access token is asked with the id token each time."""
+    responses.post(EXCHANGE_URL, json={"access_token": "stack-access"}, status=200)
+    client = login()
+    client.post(URL)
+
+    response = client.post(URL)
+
+    assert response.status_code == 200
+    assert len(calls_to(EXCHANGE_URL)) == 2
+    assert len(calls_to(RENEWAL_URL)) == 0

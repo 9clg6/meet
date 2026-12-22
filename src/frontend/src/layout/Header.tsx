@@ -14,6 +14,7 @@ import { LoginButton } from '@/components/LoginButton'
 import { VisualOnlyTooltip } from '@/primitives/VisualOnlyTooltip'
 
 import { useLoginHint } from '@/hooks/useLoginHint'
+import { useTwakeBarClient } from '@/features/twake/useTwakeBarClient'
 import { logout } from '@/features/auth/utils/logout'
 import { useMemo } from 'react'
 import { getEnv } from '@/utils/getEnv'
@@ -96,6 +97,7 @@ export const Header = () => {
   const isTermsOfService = useMatchesRoute('termsOfService')
   const isRoom = useMatchesRoute('room')
   const { user, isLoggedIn } = useUser()
+  const hasTwakeBar = useTwakeBarClient() !== null
 
   const loginButtonDisabledByUrl = useMemo(() => isLoginButtonHidden(), [])
 
@@ -105,7 +107,9 @@ export const Header = () => {
     ? `${loggedInTooltip} ${userLabel}`
     : loggedInTooltip
 
-  if (window !== window.top) {
+  // The Twake bar, of the shell that frames Meet or of Meet itself, stands for
+  // the header
+  if (window !== window.top || hasTwakeBar) {
     return <div className={css({ height: '76px', lg: { height: '88px' } })} />
   }
 

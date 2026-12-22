@@ -67,6 +67,7 @@ All of these are deployment settings, none is in this repository:
 
 - **Scope and claim**: the SSO client of Meet asks the scope `workplaceFqdn` (`OIDC_RP_SCOPES`) and Meet reads it into `user.twake_instance` (`OIDC_USERINFO_TWAKE_INSTANCE_FIELD`). Users get it at their next sign-in. Without it `stack-token` answers 409.
 - **Id token**: `OIDC_STORE_ID_TOKEN` stays `True` (the default): the exchange reads the id token of the session.
+- **Session store**: the stack answers the exchange with an OAuth client (id, secret, refresh token). Meet keeps it in the session and renews the access token with it, so the token outlives the id token, for as long as the Meet session and the SSO session last (the stack ends the client with the SSO session). `SESSION_ENGINE` must keep sessions on the server (the cache by default), never in a cookie.
 - **Stack**: in the context of the instance, `allow_app_token_exchange: true` and an `app_token_exchange` entry keyed by the SSO client of Meet (the `aud` of its id token), with `software_id: registry://visio` (the app must be installed from a registry) and `instance_claim: workplaceFqdn`. The id token must carry `sid`.
 - **Flag**: `visio.embedded-app-url` of the instance (the flag Visio already uses for the root of Meet) is the origin of Meet, not the URL of `/intents`; the stack appends the `href` itself. Without it the stack serves the intent from the Visio subdomain, so it must be set on each instance. The manifest of Visio needs no permission on a doctype for this intent.
 - **Framing**: see above.

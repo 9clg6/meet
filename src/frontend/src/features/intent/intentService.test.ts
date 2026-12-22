@@ -115,8 +115,8 @@ const platformAnswers = (answer: (headers: Headers) => object) => {
 
 // Only the requests to the platform (the SDK may ask others at its start)
 const platformCalls = (fetchMock: Mock) =>
-  fetchMock.mock.calls
-    .map(([url, init]: [unknown, RequestInit | undefined]) => ({
+  (fetchMock.mock.calls as [unknown, RequestInit | undefined][])
+    .map(([url, init]) => ({
       url: String(url),
       method: init?.method,
       body: init?.body,
